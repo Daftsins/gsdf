@@ -89,6 +89,13 @@ overflows its context fails halfway through and leaves a half-built tree.
 `depends_on` names plan ids (`["01"]`). **Two plans in the same wave must never touch the same
 file.** If they would, either merge them or make one depend on the other.
 
+**Work inside a running app goes through its MCP tools.** When the project has an editor or app
+Claude drives over MCP (the project's skills or CLAUDE.md say so — e.g. a game editor), every
+task that builds in it — scenes, assets, compiling, playing, screenshots — says to use those
+tools, and the plan declares `drives: [<server>]`. Never plan that work as hand-written files.
+**Two plans that drive the same app never share a wave**: one app has one scene and one undo
+stack. Make one depend on the other.
+
 ### 3. Write the plans
 
 `.planning/phases/NN-slug/NN-MM-PLAN.md` — get the directory from `gsdf phase dir N` — in the
@@ -113,7 +120,7 @@ shape of `PLAN.template.md`.
 ### 4. Self-check, then fix in place
 
 - Every REQ id from the context appears in some plan's `requirements:`.
-- No two plans in the same wave share a file.
+- No two plans in the same wave share a file or a `drives` app.
 - Every `<verify>` is runnable from the repo root and has a real `<fails_when>`.
 - Every `estimated_tokens` is under 120000 and honest.
 - Every task's `<done>` is decidable by looking, not by opinion.

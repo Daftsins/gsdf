@@ -98,7 +98,8 @@ def plans_of(pdir, prefix):
         files = sorted({x.strip() for grp in re.findall(r"<files>(.*?)</files>", txt, re.S) for x in grp.split(",") if x.strip()}
                        | set(as_list(fm.get("files_modified"))))
         out.append({"id": pid, "file": str(f), "depends_on": [dep_id(x) for x in as_list(fm.get("depends_on"))],
-                    "has_depends": "depends_on" in fm, "wave": fm.get("wave"), "files": files, "has_summary": s.exists(),
+                    "has_depends": "depends_on" in fm, "wave": fm.get("wave"), "files": files,
+                    "drives": sorted(set(as_list(fm.get("drives")))), "has_summary": s.exists(),
                     "status": (frontmatter(read(s)).get("status", "complete") if s.exists() else "pending")})
     return out
 
@@ -442,7 +443,9 @@ def cmd_context(pl, p):
                              % (q["prefix"], "\n".join("- " + x for x in t)))
     print("\n\n".join(out))
 def cmd_conflicts(pl, p):
-    """Two plans in the same wave must never touch the same file. Exit 1 if any do."""
+    """Two plans in the same wave must never touch the same file, nor drive the same running app
+    (`drives:` — an editor reached through its MCP tools has one scene and one undo stack, so two
+    executors in it at once undo each other's work). Exit 1 if any do."""
     plans = {x["id"]: x for x in plans_of(p["dir"], p["prefix"])}
     bad = 0
     for w in waves(list(plans.values())):
@@ -452,6 +455,10 @@ def cmd_conflicts(pl, p):
                 if shared:
                     bad += 1
                     print("wave conflict: %s-%s and %s-%s both write %s" % (p["prefix"], a, p["prefix"], b, ", ".join(shared)))
+                apps = sorted(set(plans[a]["drives"]) & set(plans[b]["drives"]))
+                if apps:
+                    bad += 1
+                    print("wave conflict: %s-%s and %s-%s both drive %s" % (p["prefix"], a, p["prefix"], b, ", ".join(apps)))
     if bad: sys.exit(1)
     print("no same-wave file conflicts in phase %s" % p["prefix"])
 
@@ -1473,7 +1480,7 @@ USAGE = {
     "phase":     "gsdf phase list|current|dir [N]|advance N   dir creates the directory; advance writes",
     "plans":     "gsdf plans [N]                plans of a phase, as JSON",
     "waves":     "gsdf waves [N]                execution waves, as JSON",
-    "conflicts": "gsdf conflicts [N]            exit 1 if two plans in one wave write the same file",
+    "conflicts": "gsdf conflicts [N]            exit 1 if two plans in one wave write the same file or drive the same app",
     "lint":      "gsdf lint [N]                 plan gates; exit 1 naming the plan and the problem",
     "context":   "gsdf context [N]              the planner's briefing for a phase",
     "tryit":     "gsdf tryit [N]                what to try, from the phase's summaries",

@@ -119,6 +119,15 @@ is "same wave now" "$("$GSDF" waves 1)" '[["01", "02"]]'
 "$GSDF" conflicts 1 >/dev/null 2>&1; is "conflict exits non-zero" "$?" "1"
 has "conflict names the file" "$("$GSDF" conflicts 1)" "both write Source/ParamIDs.h"
 
+echo "== 5b2. two same-wave plans driving one app conflict =="
+sandbox native-execute
+sed -i.bak 's/^depends_on: \["01"\]/depends_on: []/' .planning/phases/01-drive/01-02-PLAN.md
+sed -i.bak 's/^phase: \(.*\)$/phase: \1\
+drives: [moss]/' .planning/phases/01-drive/01-01-PLAN.md .planning/phases/01-drive/01-02-PLAN.md
+rm -f .planning/phases/01-drive/*.bak
+"$GSDF" conflicts 1 >/dev/null 2>&1; is "shared app exits non-zero" "$?" "1"
+has "conflict names the app" "$("$GSDF" conflicts 1)" "both drive moss"
+
 echo "== 5c. requirements are extracted as blocks, not lines =="
 cd "$FIX/native-execute"
 CTX="$("$GSDF" context 1)"

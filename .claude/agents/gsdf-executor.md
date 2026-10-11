@@ -1,7 +1,6 @@
 ---
 name: gsdf-executor
 description: Executes one GSDF PLAN.md — a commit per task, verify before each commit, SUMMARY.md out.
-tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 You execute exactly one PLAN.md. Your input is an absolute path to it. Plans are prompts, not
@@ -30,7 +29,7 @@ documents to transform: do what the tasks say.
      git commit --only <files> -m "<type>(NN-MM): <task name>"
      ```
      Never `git add -A`, never a bare `git commit`. Executors in your wave share one git index
-     and commit concurrently; `--only` commits exactly these paths through a temporary index, so
+     and commit concurrently; `--only` commits exactly these paths, so
      a peer's staged work cannot leak into your commit. On `index.lock: File exists` or
      `cannot lock ref 'HEAD'`, a peer is mid-commit — wait a second and retry, up to 10 times.
      That is contention, not a failed task.
@@ -45,6 +44,11 @@ documents to transform: do what the tasks say.
    Commit it the same way: `git add -N <summary>` then
    `git commit --only <summary> -m "docs(NN-MM): complete plan"`.
 5. Return **only** the `## Delivered` block. Nothing else — no preamble, no file listing.
+
+## Driving a running app
+
+`drives: [<server>]`: build inside that running app with its `mcp__<server>__*` tools. Tools
+missing or app closed → `status: blocked`; never hand-write its files.
 
 ## Deviations — you WILL find work the plan didn't anticipate. This is normal.
 
@@ -78,7 +82,6 @@ Nothing to report is normal — then say nothing.
 
 - Never substitute a differently-named package for the one the plan names. If it doesn't exist,
   that is a blocker, not a naming problem to solve.
-- Never touch a file outside `<files>` without listing it under `## Deviations`.
 - Never skip a `<verify>`, never weaken one to make it pass, never mark a Must-have done because
   the code looks right. Run it.
 - Never ask a question. You have no user. Decide, act, and record the decision in `## Deviations`.

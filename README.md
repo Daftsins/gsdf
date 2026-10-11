@@ -380,7 +380,7 @@ Measured on the test fixtures:
 | `gsdf context N` | **37 ms**, ~**631 tokens** (budget: 100 ms, 2,500 tokens) |
 | Subagents per 2-plan phase | **3** — one planner, two executors. Iterate and approve add none. |
 | Command descriptions, all 14 | **635 characters** total (loaded every turn; budget 700) |
-| `gsdf-executor.md` / `gsdf-planner.md` | **895** / **1145** words (read at every spawn) |
+| `gsdf-executor.md` / `gsdf-planner.md` | **899** / **1240** words (read at every spawn) |
 
 **The end-to-end wall-clock comparison has not been run.** It needs a real interactive session —
 `/gsdf:new-project` through `approved` on a scratch project — which can't be produced from a

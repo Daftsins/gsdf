@@ -4,6 +4,7 @@ plan: {{PLAN}}
 depends_on: []
 estimated_tokens: 45000
 requirements: [REQ-03, REQ-05]
+drives: []
 ---
 # Plan {{PHASE}}-{{PLAN}}: <title>
 
