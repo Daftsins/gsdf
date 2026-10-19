@@ -468,7 +468,7 @@ print("url", g.raw_url("bin/gsdf"))
 PY2
 )
 has "1.10.0 sorts above 1.9.0, not below" "$OUT" "cmp True False"
-has "raw url is derived from the .git remote" "$OUT" "raw.githubusercontent.com/daftsins-star/gsdf/main/bin/gsdf"
+has "raw url is derived from the .git remote" "$OUT" "raw.githubusercontent.com/Daftsins/gsdf/main/bin/gsdf"
 # update must work with no .planning/ -- it is not project state
 cd "$FIX/empty"
 OUT=$(GSDF_REPO="https://example.com/not/github" "$GSDF" update --check 2>&1)

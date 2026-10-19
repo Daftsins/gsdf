@@ -24,7 +24,7 @@ and hands you one finished thing to try.
 ## Install
 
 ```bash
-git clone https://github.com/daftsins-star/gsdf.git
+git clone https://github.com/Daftsins/gsdf.git
 cd gsdf
 
 ./install.sh --global      # /gsdf:* in every project
@@ -136,7 +136,7 @@ moves forward deterministically rather than by anyone remembering to look.
 **Zero findings is a normal answer.** Most phases teach nothing reusable, and padding the file
 with project history is worse than leaving it empty.
 
-[Living Brain](https://github.com/daftsins-star/LivingBrain) turns these into linked Obsidian
+[Living Brain](https://github.com/Daftsins/LivingBrain) turns these into linked Obsidian
 notes automatically if you want that; GSDF does not require it, and the file is the artefact
 either way.
 
@@ -452,7 +452,7 @@ deliberate rather than accidental.
 
 ## Credits
 
-**GSDF was conceived and designed by [Daftsins](https://github.com/daftsins-star).** The idea —
+**GSDF was conceived and designed by [Daftsins](https://github.com/Daftsins).** The idea —
 keep GSD's quality guarantees but stop paying a cold subagent for every small fix, and put the
 review loop back in the chat where it belongs.
 

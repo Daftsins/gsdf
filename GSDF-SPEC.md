@@ -415,7 +415,7 @@ enforces the other half — a tagged HEAD whose `VERSION` disagrees with its tag
 is a `VERSION` behind the newest tag, because a release that forgets the bump ships to every
 existing install as "already up to date".
 
-Compares two signals against `GSDF_REPO`/`GSDF_BRANCH` (default `daftsins-star/gsdf`):
+Compares two signals against `GSDF_REPO`/`GSDF_BRANCH` (default `Daftsins/gsdf`):
 
 - `VERSION` in the remote `bin/gsdf`, fetched raw. Moves on a release.
 - the commit in `<install>/bin/gsdf-install.json`, against `git ls-remote`. Moves whenever

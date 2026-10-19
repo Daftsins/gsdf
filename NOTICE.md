@@ -1,6 +1,6 @@
 # NOTICE
 
-GSDF was conceived and designed by Daftsins (https://github.com/daftsins-star).
+GSDF was conceived and designed by Daftsins (https://github.com/Daftsins).
 Copyright (c) 2026 Daftsins. MIT.
 
 GSDF is an independent workflow. It vendors no code from either project below, but it is

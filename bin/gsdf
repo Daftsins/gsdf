@@ -1064,7 +1064,7 @@ def cmd_quick_new(pl, s):
     d = q / ("%03d-%s" % (n, slug(s))); d.mkdir(); print(d)
 
 # ---------- update ----------
-REPO   = os.environ.get("GSDF_REPO", "https://github.com/daftsins-star/gsdf.git")
+REPO   = os.environ.get("GSDF_REPO", "https://github.com/Daftsins/gsdf.git")
 BRANCH = os.environ.get("GSDF_BRANCH", "main")
 
 def install_root():
