@@ -9,7 +9,7 @@ of their hard-won rules. Both are MIT licensed.
 
 ## get-shit-done
 
-Copyright (c) 2025 Lex Christopherson — https://github.com/ludicrypt/get-shit-done — MIT.
+Copyright (c) 2025 Lex Christopherson — https://github.com/gsd-build/get-shit-done — MIT.
 
 The `.planning/` directory layout, the `NN-MM-PLAN.md` / `NN-MM-SUMMARY.md` naming, XML
 `<task>` plans, atomic per-task commits, the executor's deviation rules (auto-fix bugs,

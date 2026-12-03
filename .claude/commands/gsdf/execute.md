@@ -1,72 +1,58 @@
 ---
 description: Run a phase's plans in waves, then enter iterate mode
-argument-hint: "[N] [--wave W]"
-allowed-tools: [Bash, Read, Write, Edit, Glob, Grep, Task, Agent, AskUserQuestion]
+argument-hint: "[N]"
+allowed-tools: [Bash, Read, Write, Edit, Glob, Grep, Agent, AskUserQuestion]
 ---
 
-CLI: `.claude/bin/gsdf` (or `gsdf` on PATH if that file is absent). Arguments: `$ARGUMENTS`
+Arguments: `$ARGUMENTS`
 
-<objective>
-Execute every plan in the phase, one subagent per plan, waves in parallel — then hand the result
-to the user and enter iterate mode.
-</objective>
+**0. Confirm.** `gsdf next` must say `execute N`, unless the user named the phase. Otherwise
+say what state the phase is in and stop: this command spawns agents that write code.
 
-<process>
-
-**0. Confirm this is the right move.** `gsdf next`. If it doesn't say `execute NN` and the user
-didn't name a phase explicitly, say what state the phase is in and **stop** — this command spawns
-subagents that write code and commit, so it must never fire on a guess.
-
-**1. Schedule.** `gsdf waves N`, then `gsdf conflicts N` — if that exits non-zero, two plans in a
-wave write the same file and running them in parallel would lose writes. Stop and re-plan.
-Skip any plan that already has a SUMMARY — it ran. `--wave W` runs only that wave.
-
-**2. Per wave: spawn one `gsdf-executor` per plan, all in a single message** so they run
-concurrently. Each gets one thing: the absolute path to its PLAN.md. Nothing else — the plan is
-self-contained by construction.
-
-Wait for the whole wave before starting the next. Read each returned `## Delivered` block.
-
-**Never read the full SUMMARY.md files into this session.** That is what `gsdf tryit` is for, and
-the difference is a few hundred tokens against several thousand.
-
-**3. If any executor reports `blocked`:** stop. Don't start the next wave. Show which plan, which
-task, and the verify output it gave, then say what the choices are. A blocked plan means the plan
-was wrong; the fix is usually `/gsdf:plan N` again, not another execute.
-
-**4. After the last wave — only if the whole phase ran.** Check `gsdf next` first: it must say
-`iterate NN`. With `--wave W` you ran one wave of several, so it will still say `execute NN` —
-print what is left and stop there. Entering iterate mode on a phase whose remaining plans have
-never run marks it ready for review when half of it does not exist yet.
+**1. Gate.**
 
 ```bash
-.claude/bin/gsdf state defer "<each Deferred bullet from each summary>"
-.claude/bin/gsdf state set status iterating
-.claude/bin/gsdf state position "Phase NN executed, iterating."
-.claude/bin/gsdf rebuild                        # builds AND installs — the user never has to
-.claude/bin/gsdf tryit N
-.claude/bin/gsdf iter start N                   # creates NN-ITERATIONS.md, logs nothing
+gsdf phase start N execute
+gsdf lint N          # exit 1 names the plan and the problem
+gsdf conflicts N     # exit 1: two plans in one wave write the same file or drive the same app
 ```
 
-A failed `rebuild` is not a handoff: fix it first, the same way a failed verify is fixed. Then
-print the `tryit` output — what to try, and the things only a human can judge.
+Either failing means the plans aren't executable: show the output and say
+"`/gsdf:plan N` fixes the plans." Don't fix plans yourself.
 
-**5. Open what there is to look at.** A mockup phase: open each mockup in `.planning/design/`
-in the browser and name them A, B, C. Otherwise, if this phase touched `config.ui_dir`, start
-`config.verify.ui_dev` in the background and open it — don't ask, and don't hand the user a command.
+**2. Waves.** `gsdf waves N` gives the order; `gsdf plans N` gives each plan's status. Skip
+plans whose status is `complete` or `superseded`. Per wave, spawn one `gsdf-executor` per plan,
+all in one message, each with only the absolute path of its PLAN.md. Set the Agent `model` to
+`gsdf cfg executor_model` (omit it for `inherit`). Wait for the whole wave before the next.
 
-**6. Enter iterate mode.** Say, in one line:
+Each executor returns its status, its `## Delivered` block and any deferred items. Don't read
+SUMMARY files into this session; `gsdf tryit` exists for that. Record each deferred item with
+`gsdf defer "<it>"`.
 
-*"Iterate mode. Tell me what to change. Say **approved** when it's right, or `/gsdf:approve`."*
+**3. A plan comes back `blocked` or `partial`:** run it once more with `model: opus`, passing the
+plan path and its summary path. Still not `complete`: stop before the next wave, show the plan,
+task and check output, and say "`/gsdf:plan N` re-plans it."
 
-Then follow `iterate.md` for everything that comes next: edit inline, verify the smallest
-relevant thing, `gsdf iter log` per accepted change, no commits until approve.
+**4. After the last wave.**
 
-</process>
+```bash
+gsdf verify N
+```
 
-<success_criteria>
-- One subagent per plan. No planner, no verifier, no checker.
-- Wave N+1 never starts before wave N finished.
-- The session ends inside iterate mode, with `NN-ITERATIONS.md` created and the Try-it printed.
-- Every task produced its own commit; approve will produce exactly one more.
-</success_criteria>
+Exit 0: go on. Exit 1: read the FAIL lines, fix the cause in place yourself, following
+`gsdf rules`, and run it again; don't spawn other agents to fix. Exit 3: perform each `AGENT`
+step (editor or MCP check, or ask the user to listen or look), record it with
+`gsdf verify-record <key> pass|fail "<what you saw>" --phase N`, and run verify again. Exit 2:
+nothing is configured; say so plainly, the phase is unproven.
+
+```bash
+gsdf rebuild                    # builds AND installs; a failure is yours to fix first
+gsdf phase start N iterate
+gsdf tryit N
+```
+
+**5. Open what there is to look at.** A mockup phase: open each mockup in the browser, named
+A, B, C. A UI phase with a dev server: start it in the background and open it.
+
+**6. Enter iterate mode.** Print the `tryit` output, then one line: "Iterate mode. Tell me what
+to change. Say **approved** when it's right." From here follow `/gsdf:iterate`.

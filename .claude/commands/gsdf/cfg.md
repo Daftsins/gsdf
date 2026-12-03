@@ -5,42 +5,23 @@ effort: low
 allowed-tools: [Bash, AskUserQuestion]
 ---
 
-CLI: `.claude/bin/gsdf` (or `gsdf` on PATH if that file is absent). Arguments: `$ARGUMENTS`
+Arguments: `$ARGUMENTS`
 
-<objective>
-Show this project's GSDF settings and change the ones the user wants. Inline, no subagent. The
-CLI owns the list of settings and validates every value — never edit `config.json` by hand.
-</objective>
+The CLI owns the settings and validates every value; never edit `config.json` by hand.
 
-<process>
+**With a setting and a value:** `gsdf cfg <setting> <value>`, print its line, done.
 
-**With a setting and a value** (`/gsdf:cfg auto on`): run `gsdf cfg <setting> <value>`, print its
-one line, done.
+**With nothing:** show `gsdf cfg`'s table. Then one multi-select question, "Which do you want to
+change?", offering the ones that matter most, each explained in plain words:
 
-**With nothing:** run `gsdf cfg` and show its table. Then one `AskUserQuestion`, multiSelect,
-"Which do you want to change? (or type it, e.g. `phases 6`)", offering the four that matter most:
-
-| Setting | What the user is choosing |
+| setting | what it means |
 |---|---|
-| `auto` | **On:** after the questions and the mockups, Claude builds every remaining phase on its own and hands over one finished thing to try. **Off:** it stops after every phase for review. |
-| `plain_language` | **On:** questions and reports in everyday words, nothing technical asked — Claude decides those. |
-| `phases_per_milestone` | How many phases a roadmap aims for. 4 is the default; bigger projects can say more. |
-| `ui_first` | **On:** a project with a screen starts with a few UI mockups to choose from. |
+| `auto` | **On:** after the questions and the mockups, I build the rest and hand you one finished thing. **Off:** I stop after every phase. |
+| `plain_language` | **On:** everyday words; I decide the technical things. |
+| `executor_model` | Which model writes the code. `sonnet` (recommended) is cheaper; a plan it can't finish is retried on `opus`. |
+| `review` | **On (recommended):** approve checks the phase's changes for patches that hide a cause before committing. |
+| `rebuild` | The command that builds **and installs**; for a plugin it ends with the plugin where the DAW finds it. |
 
-Every setting defaults to on — auto included — so a project that never answered, or predates
-these settings, runs in the full mode. `ui_style`, `research`, `commit_docs` and `rebuild` exist
-too — mention them in one line, change them only if asked.
-
-For each picked setting ask its value (2–4 options, current one marked), then
-`gsdf cfg <setting> <value>`. `rebuild` must build **and install** — for a plugin, it ends with
-the plugin in the folder the DAW scans.
-
-**Then one line:** what changed, and when it takes effect — `auto` and `ui_first` from the next
-`/gsdf:new-project` or `/gsdf:auto`; `plain_language` immediately.
-
-</process>
-
-<success_criteria>
-- Every write went through `gsdf cfg`, which refuses a bad value.
-- Zero subagents. At most one question per picked setting.
-</success_criteria>
+The rest (`phases_per_milestone`, `ui_first`, `ui_style`, `research`, `verify_timeout`) get one
+line; change them only if asked. For each pick, ask its value (current one marked, a
+recommendation first), run `gsdf cfg <setting> <value>`, and say when it takes effect.

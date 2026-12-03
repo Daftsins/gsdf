@@ -1,9 +1,9 @@
 ---
-phase: {{PHASE}}
-plan: {{PLAN}}
+phase: "{{PHASE}}"
+plan: "{{PLAN}}"
 depends_on: []
-estimated_tokens: 45000
-requirements: [REQ-03, REQ-05]
+requirements: [REQ-03]
+estimated_tokens: 60000
 drives: []
 ---
 # Plan {{PHASE}}-{{PLAN}}: <title>
@@ -12,23 +12,32 @@ drives: []
 One paragraph: what exists after this that didn't before.
 
 ## Context
-Only what the executor needs. ≤ 30 lines. Point to files, don't quote them.
+Only what the executor needs, ≤ 30 lines. Point to files, don't quote them. The executor sees
+no CLAUDE.md: copy here every project rule that binds these tasks. Name what is reused.
 
 ## Tasks
 
 <task id="1">
-  <name>Add gain parameter to APVTS</name>
-  <files>Source/PluginProcessor.h, Source/PluginProcessor.cpp</files>
-  <action>Precise steps. Name the API. Name what NOT to do and why.</action>
-  <verify>cmake --build build --config Release && ctest --test-dir build -R Gain</verify>
+  <name>Gain stage with a −60 to +12 dB range</name>
+  <files>src/gain.cpp, tests/gain_test.cpp</files>
+  <action>Exact steps, names and values. Every constant cites its source. What NOT to do, and why.</action>
+  <verify kind="shell">cmake --build build && ctest --test-dir build -R Gain</verify>
   <fails_when>build error, or any ctest line reports Failed, or exit code != 0</fails_when>
-  <done>Gain param appears in host, range -60..+12 dB, default 0</done>
+  <done>The gain test passes at 44.1, 48 and 96 kHz and three input levels</done>
+</task>
+
+<task id="2">
+  <name>Gain control in the editor</name>
+  <files>ui/panel.json</files>
+  <action>…</action>
+  <verify kind="agent">Open the panel in the app, drag gain to both ends, screenshot: the readout shows −60 and +12</verify>
+  <fails_when>the readout stops short of either end, or the control is missing</fails_when>
+  <done>Screenshot shows the full range</done>
 </task>
 
 ## Must-haves
 - [ ] One bullet per observable outcome.
 
 ## Try it
-How the user will see this working, once GSDF has rebuilt and installed it (`gsdf rebuild`).
-Concrete: where to find it (the DAW, the app, the URL), what to touch, what should happen.
-No build commands — the user is never told to run one.
+What the user does once GSDF has rebuilt and installed it: where to find it, what to touch,
+what should happen. Never a build command.

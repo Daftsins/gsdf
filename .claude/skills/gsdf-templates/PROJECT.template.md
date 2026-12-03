@@ -2,14 +2,14 @@
 
 ## Vision
 
-One paragraph. What this is and what it is for. Read by every `gsdf context` call,
-so keep it under 15 lines.
+One paragraph: what this is and what it's for. Read by every `gsdf context`, so keep it under
+15 lines.
 
 **Core value:** the one thing that has to be true for this to be worth building.
 
 ## Users
 
-Who uses it and in what setting.
+Who uses it, and in what setting.
 
 ## Must-haves
 
@@ -17,16 +17,16 @@ Who uses it and in what setting.
 
 ## Constraints
 
-Platforms, formats, hard limits, things that are already decided.
+Platforms, formats, hard limits, things already decided.
 
 ## Out of scope
 
-Named explicitly so it stays out.
+Named so it stays out.
 
 ## Existing codebase
 
-Filled by `/gsdf:new-project` from an inline repo scan: build system, targets, UI directory,
-test setup. Empty on a greenfield project.
+What `/gsdf:new-project` found: build system, targets, tests, what already exists. Empty on a
+fresh project.
 
 ## Key decisions
 

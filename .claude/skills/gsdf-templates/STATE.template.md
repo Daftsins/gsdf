@@ -1,14 +1,7 @@
----
-milestone: {{MILESTONE}}
-phase: 01
-status: idle
-updated: {{DATE}}
----
-# State
+# State — {{NAME}}
 
-## Position
-
-Phase 01 — not yet planned. Next: `/gsdf:discuss 1` or `/gsdf:plan 1`.
+Milestone {{MILESTONE}}, started {{DATE}}. Human notes only: position lives in
+`.planning/state.json` and is read with `gsdf state`. Written with `gsdf note` and `gsdf defer`.
 
 ## Decisions
 

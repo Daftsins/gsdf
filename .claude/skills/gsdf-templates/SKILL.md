@@ -1,25 +1,27 @@
 ---
 name: gsdf-templates
-description: Artifact templates for GSDF — PLAN, SUMMARY, ITERATIONS, CONTEXT, PROJECT, ROADMAP, STATE.
+description: GSDF 2.0 artifact templates (PLAN, SUMMARY, ITERATIONS, CONTEXT, PROJECT, ROADMAP, STATE), the root-cause rules (RULES.md, presets/) and the approve review rules (REVIEW.md).
 ---
 
 # gsdf-templates
 
-The exact shapes GSDF writes. Read the one you need; don't guess a format.
+The exact shapes GSDF writes. Read the one you need; don't guess a format. `gsdf` parses these
+strictly, so keep the headings, tags and frontmatter keys as shown.
 
 | Writing | Template | Lands at |
 |---|---|---|
-| A phase plan | `PLAN.template.md` | `.planning/phases/NN-slug/NN-MM-PLAN.md` |
-| A plan summary | `SUMMARY.template.md` | `.planning/phases/NN-slug/NN-MM-SUMMARY.md` |
-| Iterate-mode log | `ITERATIONS.template.md` | `.planning/phases/NN-slug/NN-ITERATIONS.md` |
-| Discuss output | `CONTEXT.template.md` | `.planning/phases/NN-slug/NN-CONTEXT.md` |
+| A phase plan | `PLAN.template.md` | `.planning/phases/<id>-<slug>/<id>-<pp>-PLAN.md` |
+| A plan summary | `SUMMARY.template.md` | `.planning/phases/<id>-<slug>/<id>-<pp>-SUMMARY.md` |
+| Iterate log (written by `gsdf iter`/`gsdf fix`) | `ITERATIONS.template.md` | `<id>-ITERATIONS.md` |
+| Discuss output | `CONTEXT.template.md` | `<id>-CONTEXT.md` |
 | Project brief | `PROJECT.template.md` | `.planning/PROJECT.md` |
 | Roadmap | `ROADMAP.template.md` | `.planning/ROADMAP.md` |
-| Project state | `STATE.template.md` | `.planning/STATE.md` |
+| Human notes | `STATE.template.md` | `.planning/STATE.md` |
 
-**Filenames are GSD-native and prefixed.** `02-01-PLAN.md`, never `PLAN.md`. The one exception
-is `.planning/quick/NNN-slug/`, which uses unprefixed `PLAN.md` / `SUMMARY.md` — both GSDs do.
+Phase ids are spelled as in ROADMAP.md (`02`, `02.1`, `20.10`); `gsdf phase dir <id>` gives
+the directory. Quick tasks use unprefixed `SUMMARY.md` in `.planning/quick/NNN-slug/`.
 
-**On an existing project, the file's format wins.** If STATE.md already uses
-`## Current Position` and `### Decisions`, keep those headings — never add a second set.
-`gsdf state` handles this; write through it rather than editing STATE.md by hand.
+- `RULES.md` — the rules every change follows; `presets/<type>/RULES.md` adds a project type's.
+  `gsdf rules` prints both for the current project.
+- `REVIEW.md` — what the approve review (`/code-review`) checks the phase's diff for.
+- `presets/<type>/config.json` — the defaults `gsdf init --preset <type>` starts from.

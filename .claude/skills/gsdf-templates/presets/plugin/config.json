@@ -1,0 +1,16 @@
+{
+  "ui_first": true,
+  "verify": {
+    "build": "cmake --build build --config Release",
+    "test": "ctest --test-dir build --output-on-failure",
+    "clap_validator": {
+      "skip": "until the plugin kit ships: clap-validator validate <the built .clap>"
+    },
+    "pluginval": {
+      "skip": "until the plugin kit ships: pluginval --strictness-level 10 <the built .vst3>"
+    },
+    "auval": {
+      "skip": "until the plugin kit ships: auval -v <type> <subtype> <manufacturer>"
+    }
+  }
+}

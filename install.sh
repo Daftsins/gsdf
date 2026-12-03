@@ -31,7 +31,7 @@ echo "Installing GSDF → $DEST"
 mkdir -p "$DEST/commands/gsdf" "$DEST/agents" "$DEST/skills" "$DEST/bin"
 cp "$SRC"/.claude/commands/gsdf/*.md "$DEST/commands/gsdf/"
 cp "$SRC"/.claude/agents/gsdf-*.md   "$DEST/agents/"
-for sk in gsdf-templates gsdf-style; do
+for sk in gsdf-templates gsdf-style; do  # templates carry RULES.md and presets/
   rm -rf "$DEST/skills/$sk"
   cp -R "$SRC/.claude/skills/$sk" "$DEST/skills/"
 done
@@ -123,19 +123,33 @@ if not oc or "gsd-statusline" in oc or "gsdf" in oc:
     print("  status line: GSDF's" + (" (replaced GSD's; previous kept in gsdf-statusline.previous.json)" if oc and "gsdf" not in oc else ""))
 else:
     print("  status line: left as is (yours). To use GSDF's, set statusLine.command to:\n      %s" % sl["command"])
-hooks = cur.setdefault("hooks", {}).setdefault("SessionStart", [])
-want = '"%s" update --bg' % cli
-if not any("update --bg" in h.get("command", "") and "gsdf" in h.get("command", "")
-           for g in hooks if isinstance(g, dict) for h in g.get("hooks", []) if isinstance(h, dict)):
-    hooks.append({"hooks": [{"type": "command", "command": want}]})
-    print("  update check: added to SessionStart")
+# GSDF's four hooks (secret guard, commit rules, context warning, session start + update check).
+# Re-installing replaces GSDF's own entries and never touches anyone else's.
+H = cur.setdefault("hooks", {})
+def mine(h): return isinstance(h, dict) and "gsdf" in h.get("command", "") and (" hook " in h.get("command", "") or "update --bg" in h.get("command", ""))
+for ev in list(H):
+    groups = []
+    for g in H[ev]:
+        if not isinstance(g, dict): groups.append(g); continue
+        hs = [h for h in g.get("hooks", []) if not mine(h)]
+        if hs: groups.append({**g, "hooks": hs})
+    H[ev] = groups
+want = [("SessionStart", None, "session"), ("PreToolUse", "Read|Grep|Edit|Write|Bash", "secret"),
+        ("PreToolUse", "Bash", "commit"), ("PostToolUse", None, "context")]
+for ev, matcher, name in want:
+    g = {"hooks": [{"type": "command", "command": '"%s" hook %s' % (cli, name), "timeout": 10}]}
+    if matcher: g["matcher"] = matcher
+    H.setdefault(ev, []).append(g)
+print("  hooks: secret guard, commit rules, context warning, session start")
 dst.write_text(json.dumps(cur, indent=2) + "\n")
 PY
 fi
 
-# --- adopt an existing .planning/ ---
+# --- an existing .planning/ from GSDF 1.x or GSD ---
 if [ "$GLOBAL" = 0 ] && [ -d "$TARGET/.planning" ]; then
-  echo; echo "Existing .planning/ found — adopting:"; (cd "$TARGET" && "$DEST/bin/gsdf" adopt)
+  echo; echo "Existing .planning/ found. Dry run of the 2.0 migration (nothing is changed):"
+  (cd "$TARGET" && "$DEST/bin/gsdf" migrate) || true
+  echo "Apply it with: gsdf migrate --apply"
 fi
 
 echo

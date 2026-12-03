@@ -7,57 +7,38 @@ allowed-tools: [Bash]
 Print this, and nothing else.
 
 ```
-GSDF — Get Shit Done Fast
+GSDF 2.0 — Get Shit Done Fast
 
-  /gsdf:discuss N  →  /gsdf:plan N  →  /gsdf:execute N  →  [iterate]  →  "approved"
-     optional          1 subagent      1 per plan          inline        commit + advance
+  /gsdf:discuss N → /gsdf:plan N → /gsdf:execute N → [iterate] → "approved"
+     optional        1 planner      1 agent per plan   inline      review + one commit
 
-  /gsdf:new-project     Scaffold .planning/ — brief, requirements, roadmap.  1 spawn.
-  /gsdf:discuss [N]     A few option-based questions. Writes NN-CONTEXT.md.  0 spawns.
-  /gsdf:plan [N]        Decompose the phase into plans. --auto skips the ok. 1 spawn.
-  /gsdf:execute [N]     Run the plans in waves, commit per task.             1 per plan.
-  /gsdf:iterate [N]     Re-enter iterate mode after /clear.                  0 spawns.
-  /gsdf:approve [N]     Verify, one commit, advance the phase.               0 spawns.
-  /gsdf:quick "<task>"  One-off work outside the current phase.              1 spawn.
-  /gsdf:progress        Where am I. --next runs the next step.               0 spawns.
-  /gsdf:pause [N]       Write a handoff and stop. Resume in a fresh session. 0 spawns.
-  /gsdf:resume [N]      Restore a paused session from its handoff.           0 spawns.
-  /gsdf:auto ["<ask>"]  Build on its own: the rest of the roadmap, or one    1 per phase
-                        request — a big change or new phases. Stops only     + 1 per plan.
-                        at the mockups or on a failure it can't fix.
-  /gsdf:cfg [k v]       How GSDF behaves here: auto, plain language, phase   0 spawns.
-                        count, UI first, UI style, rebuild command.
-  /gsdf:update          Install the newest GSDF release. The status line   0 spawns.
-                        shows ⬆ /gsdf:update when there is one.
+  /gsdf:new-project     Any project: plugin, mac app, website or anything else.
+                        Researches first, asks with a recommendation, writes the roadmap.
+  /gsdf:discuss [N]     A few questions with recommended answers. Writes the phase context.
+  /gsdf:plan [N]        Break the phase into plans.
+  /gsdf:execute [N]     Run the plans, check them, rebuild, then iterate mode.
+  /gsdf:iterate [N]     Back into iterate mode after /clear.
+  /gsdf:approve [N]     Verify, root-cause review, one commit, next phase.
+  /gsdf:quick "<task>"  A one-off job outside the phase, one commit.
+  /gsdf:progress        Where things stand. --next runs the next step.
+  /gsdf:pause           Write a handoff and stop.
+  /gsdf:resume          Pick up from the handoff.
+  /gsdf:auto ["<ask>"]  Build on its own: the rest of the roadmap, or one request.
+  /gsdf:cfg [k v]       Settings: auto, plain language, executor model, review, rebuild…
+  /gsdf:update          Install the newest GSDF (the status line shows when there is one).
   /gsdf:help            This.
 
-  The CLI, read-only unless it says otherwise:
-  gsdf next / state / phase list Where things stand.
-  gsdf cfg [<k> <v>]             The settings; with a value, change one.
-  gsdf rebuild                   Build and install, so "try it" never means "build it first".
-  gsdf verify N                  Run the phase's checks. Exit 2 = nothing configured,
-                                 so an unverified phase can't be reported as passing.
-  gsdf findings N                What the phase captured as reusable.
-  gsdf params [--write]          Parameter ABI guard: removal, reorder, id reuse.
-                                 Advisory until `abi_frozen: true` in config.json.
-                                 Reads only; --write locks.
-  gsdf update [--check]          Compare this install against GitHub's newest release
-                                 and reinstall when behind. --check writes nothing.
-  gsdf bug "<one line>"          Record a GSDF bug you just hit, then carry on.
-  gsdf bugs [--fixed <id>]       Open reports with ids; --fixed retires one.
-  gsdf <command> --help          Usage for one command.
-  gsdf trace on|off|show         Record a real phase's call sequence and check it
-                                 against the process the commands describe.
+  gsdf next | state | phase list    where things stand
+  gsdf rules                        the rules every change follows
+  gsdf verify N                     run the checks (quiet; full logs in .planning/logs/)
+  gsdf rebuild                      build and install, so "try it" never means "build it first"
+  gsdf bugs                         GSDF bugs hit so far, grouped by cause
+  gsdf <command> --help             usage for one command
 
-Iterate mode is where the time goes, and it costs nothing. After execute, just say what you
-want changed — "knob's too small", "default should be -6 dB" — and it gets edited inline,
-rebuilt, and you're told what to try. Say "approved" when it's right.
+Iterate mode is where the time goes: say what to change, it is edited, rebuilt, and you are
+told what to try. Something broken is traced to its cause before it is fixed. Say "approved"
+when it's right.
 
-Auto mode (`/gsdf:cfg auto on`, asked at new-project): you answer a few questions and pick a
-mockup; GSDF builds every other phase on its own and hands over one finished thing to try.
-
-UI with no named style uses the GSDF Style Guide by Daftsins (the `gsdf-style` skill).
-
-State lives in .planning/ and is read with `.claude/bin/gsdf` (or `gsdf` on PATH).
-GSDF reads and writes the same .planning/ layout as get-shit-done and gsd-core.
+Hooks (`gsdf hook …`) guard secret files, warn when context runs low, print the next step at
+session start, and check every commit message.
 ```

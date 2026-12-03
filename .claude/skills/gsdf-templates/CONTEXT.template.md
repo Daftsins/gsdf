@@ -2,15 +2,14 @@
 
 ## Decisions
 
-One bullet per decision the user made. Concrete values, not intentions —
-"Gain range -60..+12 dB, default 0, skew 3.0", not "sensible gain range".
+One bullet per decision the user made, with values: "gain −60 to +12 dB, default 0",
+not "sensible gain range".
 
 ## Rejected
 
-What was considered and turned down, each with the reason. This is what stops the
-planner re-proposing it.
+What was considered and turned down, each with the reason, so the planner doesn't
+propose it again.
 
 ## Open questions for the planner
 
-Things the user explicitly left to Claude. Name them so the planner knows they are
-its call and not an oversight.
+What the user left to Claude on purpose.

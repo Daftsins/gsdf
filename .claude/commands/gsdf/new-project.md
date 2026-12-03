@@ -1,104 +1,69 @@
 ---
-description: Scaffold .planning/ — brief, requirements, roadmap
-argument-hint: "[--auto @file.md]"
-allowed-tools: [Bash, Read, Write, Glob, Grep, Task, Agent, AskUserQuestion]
+description: Start any project — plugin, mac app, website or other — brief, requirements, roadmap
+argument-hint: "[\"<what you want to build>\"] [--auto @file.md]"
+allowed-tools: [Bash, Read, Write, Glob, Grep, WebSearch, WebFetch, Agent, AskUserQuestion]
 ---
 
-CLI: `.claude/bin/gsdf` (or `gsdf` on PATH if that file is absent). Arguments: `$ARGUMENTS`
+Arguments: `$ARGUMENTS`
 
-<objective>
-Turn an idea (or an existing repo) into PROJECT.md, REQUIREMENTS.md, ROADMAP.md, STATE.md and
-config.json. One subagent, at most six questions.
-</objective>
+One command for every kind of project. Research before asking; every question carries a
+researched recommended answer, so "go with the recommendation" is always safe.
 
-<process>
+**1. Where are we?** `gsdf next`:
+- `new-project` with no `.planning/`: a fresh start, go on.
+- `new-project` with `.planning/` but no phases: a milestone was just closed. Skip `gsdf init`,
+  keep PROJECT.md, and go to step 4 for the next milestone.
+- `migrate`: an old project. Show the `gsdf migrate` dry run, and on the user's OK run
+  `gsdf migrate --apply`. Then stop: "Set up. `/gsdf:progress` shows where it stands."
+- anything else: "Already set up: `/gsdf:progress`." Stop. Never re-initialise.
 
-**1. Already set up?** If `.planning/` exists:
+**2. Work out the type** from the user's description and the repo:
 
-```bash
-.claude/bin/gsdf adopt
-```
+| type | when | preset |
+|---|---|---|
+| audio plugin | an effect or instrument for a DAW | `plugin` |
+| mac app | a desktop app | `mac-app` |
+| website | a site or web app | `website` |
+| anything else | e.g. a game engine, a CLI, a library; its build rules live in its own repo | `generic` |
 
-Print its output and **stop**: "This project is already set up — continue with
-`/gsdf:progress --next`." Never re-initialise. That directory may hold months of work from
-get-shit-done or gsd-core, and GSDF's job is to pick it up, not replace it.
+Ask only if it's genuinely unclear, with your best guess as the recommendation.
 
-**Exception — a milestone rollover.** If `.planning/` exists but `.planning/phases/` is empty
-(`/gsdf:progress --next` just archived it), don't stop. Skip `gsdf init` at step 4, leave
-PROJECT.md's history alone, and go straight to steps 3 and 5 to roadmap the new milestone.
+For a plugin, the user is an audio engineer who may not program: talk in sound, signal flow and
+feel, and decide technical matters yourself. The plugin kit (shared modules, Dev Bench) isn't
+shipped yet; for now the plugin preset brings its rules and default checks. Say so in one line
+if it comes up; don't invent setup steps.
 
-**2. Scan the repo inline** — no subagent, this is five commands:
+**3. Research.** Read what exists: README, build files, docs, tests, the folders. Look up on the
+web what the user named (a reference plugin, a format, a framework). Note what you learned;
+it's what the recommendations stand on.
 
-```bash
-ls -d */ 2>/dev/null | head -20
-find . -maxdepth 3 -name CMakeLists.txt -not -path '*/build/*' | head
-cat CMakeLists.txt 2>/dev/null | head -40
-cat ui/package.json 2>/dev/null
-head -40 README.md 2>/dev/null
-```
+**4. Ask, one question at a time**, 2–4 concrete options each, the first *(Recommended)* with a
+one-line reason in the user's terms. First two:
+- "Should I work on my own?" **Yes (Recommended):** you answer a few questions and pick a
+  mockup, I build the rest. **No:** I stop after every phase.
+- "How should I talk to you?" **Plain words (Recommended):** I decide the technical things.
+  **Technical:** ask me about those too.
 
-What you're after: build system and target names, whether there's a UI directory, how tests run,
-what already exists. Nothing more — this is not a code review.
+Then at most six about the goal, who uses it, must-haves, limits and what's out of scope. With
+`--auto @file.md`: take everything from the file and ask nothing.
 
-**3. Ask how GSDF should work here** — one `AskUserQuestion` call, two questions, first options
-recommended:
-- *"Should I work on my own?"* — **Yes (Recommended):** you answer the questions and pick a
-  mockup, I build the rest and hand you something finished to try. **No:** I stop after every
-  phase for your review.
-- *"How should I talk to you?"* — **Plain words (Recommended):** no technical questions; I decide
-  those. **Technical:** ask me about the implementation too.
-
-Write them (`gsdf cfg auto on|off`, `gsdf cfg plain_language on|off`) right after step 4's
-`gsdf init`. They can be changed any time with `/gsdf:cfg`.
-
-**Then ask, at most 6 questions**, each through `AskUserQuestion` with 2–4 concrete options:
-goal, users, must-haves, constraints, out-of-scope, plus anything the scan left genuinely
-unclear. Options should be real alternatives, not "yes / no / maybe". With plain words on, ask
-about what the user will see, hear and do — never about libraries, formats or architecture.
-
-With `--auto @file.md`: read the file, extract all six, **ask nothing** — the two setup answers
-take their recommended values unless the file says otherwise. State what you inferred
-in PROJECT.md rather than checking it.
-
-**4. Write it.**
+**5. Write it.**
 
 ```bash
-.claude/bin/gsdf init "<Project Name>"      # PROJECT.md, ROADMAP.md, STATE.md, config.json
+gsdf init "<Project Name>" --preset <type>
+gsdf cfg auto on|off
+gsdf cfg plain_language on|off
 ```
 
-Then fill PROJECT.md from the answers, and put the scan findings under `## Existing codebase`.
-Check `config.json`: `gsdf init` detects the CMake project name, the UI directory and its npm
-scripts, and whether `pluginval` is on PATH. Anything still a `<placeholder>` — ask now, in the
-same batch as step 3 if you can.
+Fill PROJECT.md from the answers and the research (`## Existing codebase` from step 3). Fill
+`config.json` `verify` with the project's real build and test commands, as shell steps or
+`{"agent": "<what to check by eye or ear>"}` steps, and set the rebuild command with
+`gsdf cfg rebuild "<builds and installs>"`. Run `gsdf rules` and keep its rules in mind.
 
-**5. Spawn one `gsdf-planner`** in mode `roadmap`. It writes REQUIREMENTS.md and ROADMAP.md —
-at most `phases_per_milestone` phases, and a mockup phase first when the project has a UI.
+**6. Spawn one `gsdf-planner`** in mode `roadmap`. Show the phases with goals and ask one
+question: accept (recommended) or change. On a change, re-spawn once with it. `gsdf check` must
+pass.
 
-**6. Present the roadmap** — phase names, goals, REQ coverage — and ask **one** question:
-accept, or say what to change. On a change, re-spawn the planner once with the correction.
-
-**Commit the planning artifacts.** Both GSDs version `.planning/` as they go, and a plan that
-only exists in the working tree is one `git clean` from gone. Unless `config.commit_docs` is
-`false` or `.planning/` is gitignored (`git check-ignore -q .planning`):
-
-```bash
-git add -N .planning/ && git commit --only .planning/ -m "docs(planning): initialise project"
-```
-
-`--only`, not `git add -A` — an executor may be committing in the same repo.
-
-**7. Choose what to discuss.** One `AskUserQuestion`, multiSelect: *"Which phases do you want a
-say in? The rest I'll decide myself."* — one option per phase, by name and goal. Run
-`discuss.md` for each one picked, in order, in this session.
-
-Then, with `auto` on: run `/gsdf:auto` — it builds the mockups and stops there for the user to
-choose. With `auto` off: `Next: /gsdf:plan 1`.
-
-</process>
-
-<success_criteria>
-- Exactly one subagent (two if the roadmap was revised once).
-- Two setup questions plus six maximum, zero with `--auto`.
-- Every v1 REQ id appears in exactly one phase, and every phase has a `**Type**:`.
-- An existing `.planning/` was adopted, never overwritten.
-</success_criteria>
+**7.** One multi-select question: "Which phases do you want a say in? The rest I'll decide." Run
+`/gsdf:discuss` for each pick. Then with `auto` on, run `/gsdf:auto`; with it off,
+"Next: `/gsdf:plan <first phase>`."

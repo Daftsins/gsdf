@@ -1,12 +1,13 @@
 ---
-phase: {{PHASE}}
+phase: "{{PHASE}}"
 status: open
 started: {{TIMESTAMP}}
 approved: 
 ---
 # Iterations — Phase {{PHASE}}
 
-- 14:05 — Slider knob too small at 100% zoom → set min 44px, scaled with parent [ui/src/knob.css]
-- 14:11 — Gain default should be -6 dB not 0 → changed APVTS default [Source/PluginProcessor.cpp]
-- 14:12 — DECISION: all knobs use the same scaling rule going forward
-- 14:31 — FINDING: a mirrored constant drifts silently — the runtime kept the old value and a test asserting the same literal stayed green (keep it to ONE line; `gsdf iter list` drops continuations)
+Written by `gsdf iter log` and `gsdf fix done`, one line each; `gsdf phase advance` sets
+`status: approved`. Don't edit by hand.
+
+- 14:05 — knob too small at 100% zoom → min size 44px, scales with the window [ui/knob.css]
+- 14:40 — FIX: clicks when automating gain | cause: gain jumped per block, no smoothing | family: every parameter read per block checked; drive and mix had the same jump | check: ctest -R Zipper [src/params.cpp]
