@@ -29,9 +29,11 @@ researched recommended answer, so "go with the recommendation" is always safe.
 Ask only if it's genuinely unclear, with your best guess as the recommendation.
 
 For a plugin, the user is an audio engineer who may not program: talk in sound, signal flow and
-feel, and decide technical matters yourself. The plugin kit (shared modules, Dev Bench) isn't
-shipped yet; for now the plugin preset brings its rules and default checks. Say so in one line
-if it comes up; don't invent setup steps.
+feel, and decide technical matters yourself. Plugins build on GSDF's plugin kit, a pinned and
+patched copy of the Sonore SDK (`gsdf kit` shows it): one `src/plugin.cpp` builds CLAP, VST3,
+AU and a standalone app. Ask whether it's an effect or an instrument (recommend from the
+description). In a repo that already holds plugin code, read it first: a shared library or a
+bench app built on the kit needs its own CMake layout instead of `gsdf kit new`.
 
 **3. Research.** Read what exists: README, build files, docs, tests, the folders. Look up on the
 web what the user named (a reference plugin, a format, a framework). Note what you learned;
@@ -54,6 +56,11 @@ gsdf init "<Project Name>" --preset <type>
 gsdf cfg auto on|off
 gsdf cfg plain_language on|off
 ```
+
+For a new plugin, also: `gsdf kit new "<Name>" --dir . [--instrument] [--vendor "<company>"]`
+then `gsdf kit link` (the kit's MCP server and skill for this project only, the validators as a
+verify step; tell the user to restart Claude Code once so the MCP server loads). The preset
+already sets build, test, validate and rebuild (which installs into the plug-in folders).
 
 Fill PROJECT.md from the answers and the research (`## Existing codebase` from step 3). Fill
 `config.json` `verify` with the project's real build and test commands, as shell steps or

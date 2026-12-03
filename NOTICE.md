@@ -33,3 +33,12 @@ GSDF reads and writes the same `.planning/` layout as both projects and is desig
 up a project mid-phase under either one without a migration step. It never renames, moves or
 deletes a file it did not create. Where the two projects' formats differ, GSDF reads both and
 writes back in whichever format the file already uses.
+
+## Sonore SDK (plugin kit)
+
+Copyright Sonorie — https://github.com/SonorieAI/sonore-sdk — Apache-2.0.
+
+`plugin-kit/framework/` is a modified copy of the Sonore SDK, redistributed under Apache-2.0
+with its LICENSE, NOTICE and THIRD_PARTY_NOTICES.md. Modifications are listed in
+`plugin-kit/README.md` and kept as patches in `plugin-kit/patches/`. "Sonore" and "Sonorie" are
+Sonorie's names; this copy is not an official Sonore distribution.

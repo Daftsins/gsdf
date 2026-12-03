@@ -443,5 +443,25 @@ class Migrate(unittest.TestCase):
         finally: t.cleanup()
 
 
+class Kit(unittest.TestCase):
+    def test_link_wires_one_project_only(self):
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"preset": "plugin", "verify": {"pluginval": {"skip": "old"}}})
+            code, out = t.cli("kit", "link"); self.assertEqual(code, 0, out)
+            mcp = json.loads((t.root / ".mcp.json").read_text())["mcpServers"]["plugin-kit"]
+            self.assertTrue(Path(mcp["args"][0]).is_file(), "MCP server path must exist")
+            self.assertTrue((t.root / ".claude" / "skills" / "sonore-sdk" / "SKILL.md").exists())
+            cfg = g.config(t.pl)
+            self.assertEqual(cfg["verify"]["validate"], "gsdf kit validate"); self.assertNotIn("pluginval", cfg["verify"])
+            self.assertTrue(cfg["kit"]["upstream"])
+            self.assertEqual(t.cli("kit", "link")[0], 0, "linking twice is fine")
+        finally: t.cleanup()
+
+    def test_licensing_patch_present(self):
+        h = (g.kit_root() / "framework" / "sdk" / "include" / "sonore" / "clap_wrapper.h").read_text()
+        self.assertIn("marketplace licensing is disabled", h)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 # install.sh [target-dir]   — install GSDF into one project
 # install.sh --global       — install into ~/.claude so /gsdf:* works in every project
+# One command, no clone needed:
+#   curl -fsSL https://raw.githubusercontent.com/Daftsins/gsdf/main/install.sh | bash
 set -euo pipefail
-SRC="$(cd "$(dirname "$0")" && pwd)"
+# Piped (curl | bash) there is no script file, so there is no checkout to install from — even if
+# the current folder happens to be one. Only a real file beside bin/ and plugin-kit/ counts.
+SELF="${BASH_SOURCE[0]:-}"
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then SRC="$(cd "$(dirname "$SELF")" && pwd)"; else SRC=""; fi
+
+# From a download: fetch a checkout into ~/.gsdf and install from it globally. Re-running updates it.
+if [ -z "$SRC" ] || [ ! -f "$SRC/bin/gsdf" ] || [ ! -d "$SRC/plugin-kit/framework" ]; then
+  command -v git >/dev/null || { echo "GSDF needs git (macOS: xcode-select --install)"; exit 1; }
+  command -v python3 >/dev/null || { echo "GSDF needs python3 (macOS: xcode-select --install)"; exit 1; }
+  HOME_SRC="${GSDF_HOME:-$HOME/.gsdf}"
+  if [ -d "$HOME_SRC/.git" ]; then git -C "$HOME_SRC" pull --quiet --ff-only
+  else git clone --quiet --depth 1 "${GSDF_REPO:-https://github.com/Daftsins/gsdf.git}" "$HOME_SRC"; fi
+  exec bash "$HOME_SRC/install.sh" --global
+fi
 
 GLOBAL=0
 [ "${1:-}" = "--global" ] && { GLOBAL=1; shift; }
@@ -37,6 +52,17 @@ for sk in gsdf-templates gsdf-style; do  # templates carry RULES.md and presets/
 done
 cp "$SRC/bin/gsdf" "$DEST/bin/gsdf"
 chmod +x "$DEST/bin/gsdf"
+
+# --- plugin kit: GSDF's pinned copy of the Sonore SDK. Dormant until `gsdf kit link` in a plugin
+# project, so other projects carry none of it. Downloaded validators survive a reinstall.
+mkdir -p "$DEST/gsdf/plugin-kit"
+rm -rf "$DEST/gsdf/plugin-kit/framework"
+cp -R "$SRC/plugin-kit/framework" "$DEST/gsdf/plugin-kit/framework"
+echo "  plugin kit: $(sed -n 's/^commit: //p' "$SRC/plugin-kit/framework/UPSTREAM" | cut -c1-12) (Sonore SDK, modified, Apache-2.0)"
+if [ "${GSDF_SKIP_TOOLS:-0}" != 1 ]; then
+  "$DEST/bin/gsdf" kit tools >/dev/null 2>&1 && echo "  plugin validators: pluginval, clap-validator" \
+    || echo "  plugin validators: download failed — run 'gsdf kit tools' later"
+fi
 
 # Receipt: which commit this install came from, so `gsdf update` can tell "same version,
 # main has moved" from "genuinely up to date". A repo that ships from main without tagging

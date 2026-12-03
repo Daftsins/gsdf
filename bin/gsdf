@@ -1354,6 +1354,167 @@ def cmd_bugs(a):
 
 
 # =====================================================================================
+# Plugin kit — GSDF's own pinned, patched copy of the Sonore SDK (Apache-2.0) plus tools.
+# Installed with GSDF for everyone; dormant until `gsdf kit link` in a plugin project.
+# =====================================================================================
+KIT_TOOLS = {   # pinned: a tool update is a deliberate GSDF release, like an SDK update
+    ("Darwin", "pluginval"): "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip",
+    ("Darwin", "clap-validator"): "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-macos-universal.zip",
+    ("Windows", "pluginval"): "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip",
+    ("Windows", "clap-validator"): "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-windows.zip",
+    ("Linux", "pluginval"): "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip",
+    ("Linux", "clap-validator"): "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip",
+}
+def kit_root():
+    here = Path(__file__).resolve().parent
+    for c in [Path(os.environ["GSDF_KIT"]) if os.environ.get("GSDF_KIT") else None,
+              here.parent / "gsdf" / "plugin-kit", here.parent / "plugin-kit"]:
+        if c and (c / "framework" / "sdk" / "CMakeLists.txt").exists(): return c
+    raise GsdfError("plugin kit not found — reinstall GSDF (the kit ships with it)")
+def kit_info(k):
+    return {l.split(":", 1)[0]: l.split(":", 1)[1].strip() for l in read(k / "framework" / "UPSTREAM").splitlines() if ":" in l}
+def tool_path(name):
+    b = kit_root() / "tools" / "bin"
+    # Release archives lay files out differently (a .app, a binaries/ folder, a bare file), so
+    # look for the program itself rather than guessing one layout per release.
+    if b.is_dir():
+        for c in sorted(b.rglob(name)) + sorted(b.rglob(name + ".exe")):
+            if c.is_file() and os.access(c, os.X_OK): return c
+    w = shutil.which(name)
+    return Path(w) if w else None
+
+def cmd_kit(a):
+    import platform
+    k = kit_root(); info = kit_info(k)
+    if a.sub in (None, "status"):
+        print("plugin kit: %s\nSonore SDK (modified copy, Apache-2.0) at upstream %s, synced %s\npatches:%s" % (
+            k, info.get("commit", "?")[:12], info.get("synced", "?"), " " + info.get("patches", "") if info.get("patches") else " none"))
+        for t in ("clap-validator", "pluginval"): print("%-15s %s" % (t, tool_path(t) or "not installed — gsdf kit tools"))
+        print("auval           %s" % ("built in (macOS)" if platform.system() == "Darwin" else "macOS only"))
+        return
+    if a.sub == "path": return print(k / "framework" / "sdk")
+    if a.sub == "tools":
+        import urllib.request, zipfile, io
+        b = k / "tools" / "bin"; b.mkdir(parents=True, exist_ok=True)
+        for t in ("pluginval", "clap-validator"):
+            u = KIT_TOOLS.get((platform.system(), t))
+            if not u: print("%s: no pinned build for %s" % (t, platform.system())); continue
+            with urllib.request.urlopen(u, timeout=120) as r: z = zipfile.ZipFile(io.BytesIO(r.read()))
+            for m in z.infolist():
+                z.extract(m, b)
+                mode = (m.external_attr >> 16) & 0o777
+                if mode: os.chmod(b / m.filename, mode)
+            for inner in [b / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
+                import tarfile                                   # some releases zip a tarball
+                with tarfile.open(inner) as tf: tf.extractall(b, filter="data")
+                inner.unlink()
+            print("installed %s from %s" % (t, u.rsplit("/", 1)[-1]))
+        if platform.system() == "Darwin": subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(b)], capture_output=True)
+        for t in ("pluginval", "clap-validator"):
+            if not tool_path(t): print("warning: %s not found after download" % t)
+        return
+    if a.sub == "new":
+        d = Path(a.dir or slug(" ".join(a.name)).replace("-", "")).resolve()
+        # The generator only writes into an empty folder; a GSDF project already has .planning/.
+        # So generate beside it and move the files in, never overwriting anything.
+        merge_into = d if d.exists() and any(d.iterdir()) else None
+        out = Path(tempfile.mkdtemp(prefix="gsdf-kitnew-")) / "p" if merge_into else d
+        args = ["cmake", "-DNAME=%s" % " ".join(a.name), "-DDIR=%s" % out, "-DSDK=%s" % (k / "framework" / "sdk"), "-DTYPE=%s" % ("instrument" if a.instrument else "effect")]
+        if a.vendor: args.append("-DVENDOR=%s" % a.vendor)
+        r = subprocess.run(args + ["-P", str(k / "framework" / "sdk" / "cmake" / "sonore_new_plugin.cmake")], capture_output=True, text=True)
+        if r.returncode: raise GsdfError("generator failed:\n" + tail(r.stdout + r.stderr, 15))
+        if merge_into:
+            clash = [x.name for x in out.iterdir() if (d / x.name).exists() and x.name != ".gitignore"]
+            if clash: shutil.rmtree(out.parent); raise GsdfError("%s already has %s — move them away first" % (d, ", ".join(clash)))
+            for x in out.iterdir():
+                if x.name == ".gitignore" and (d / ".gitignore").exists():
+                    write(d / ".gitignore", read(d / ".gitignore").rstrip("\n") + "\n" + read(x)); continue
+                shutil.move(str(x), str(d / x.name))
+            shutil.rmtree(out.parent)
+        return print("plugin project at %s (built from the GSDF kit, upstream %s)" % (d, info.get("commit", "?")[:12]))
+    if a.sub == "install":
+        root = (planning() or Path.cwd() / ".planning").parent
+        dest = {"Darwin": {"clap": "~/Library/Audio/Plug-Ins/CLAP", "vst3": "~/Library/Audio/Plug-Ins/VST3", "component": "~/Library/Audio/Plug-Ins/Components"},
+                "Windows": {"clap": os.path.expandvars(r"%COMMONPROGRAMFILES%\CLAP"), "vst3": os.path.expandvars(r"%COMMONPROGRAMFILES%\VST3")},
+                "Linux": {"clap": "~/.clap", "vst3": "~/.vst3"}}.get(platform.system(), {})
+        n = 0
+        for ext, where in dest.items():
+            for b in sorted((root / "build").rglob("*." + ext)) if (root / "build").is_dir() else []:
+                if "CMakeFiles" in b.parts: continue
+                t = Path(os.path.expanduser(where)) / b.name; t.parent.mkdir(parents=True, exist_ok=True)
+                if t.is_dir() and not t.is_symlink(): shutil.rmtree(t)
+                elif t.exists() or t.is_symlink(): t.unlink()
+                (shutil.copytree if b.is_dir() else shutil.copy2)(b, t); n += 1
+        if platform.system() == "Darwin": subprocess.run(["killall", "-9", "AudioComponentRegistrar"], capture_output=True)
+        if not n: raise GsdfError("no built plugins under build/ — build first")
+        return print("installed %d plugin bundle(s) into the system plug-in folders" % n)
+    pl = need()
+    if a.sub == "link":
+        root = pl.parent
+        mcp = json.loads(read(root / ".mcp.json") or "{}")
+        mcp.setdefault("mcpServers", {})["plugin-kit"] = {"command": "node", "args": [str(k / "framework" / "scripts" / "mcp-server.mjs")]}
+        write(root / ".mcp.json", json.dumps(mcp, indent=2) + "\n")
+        sk = root / ".claude" / "skills" / "sonore-sdk"
+        if sk.is_symlink() or sk.exists():
+            if sk.is_symlink(): sk.unlink()
+            else: shutil.rmtree(sk)
+        sk.parent.mkdir(parents=True, exist_ok=True); sk.symlink_to(k / "framework" / "skills" / "sonore-sdk")
+        cfg = config(pl, strict=True)
+        cfg["kit"] = {"upstream": info.get("commit", ""), "gsdf": VERSION, "sdk": "gsdf kit path"}
+        v = cfg.setdefault("verify", {})
+        for key in ("clap_validator", "pluginval", "auval"):
+            if isinstance(v.get(key), dict) and "skip" in v[key]: v.pop(key)
+        v.setdefault("validate", "gsdf kit validate")
+        save_config(pl, cfg)
+        print("linked: .mcp.json → plugin-kit MCP, .claude/skills/sonore-sdk → kit skill, kit %s recorded.\n"
+              "CMake: set SONORE_SDK_SOURCE to the output of `gsdf kit path`." % info.get("commit", "?")[:12])
+        if not tool_path("pluginval") or not tool_path("clap-validator"): print("validators missing — run `gsdf kit tools` once")
+        return
+    if a.sub == "validate":
+        return cmd_kit_validate(pl, k, info)
+
+def cmd_kit_validate(pl, k, info):
+    """Every validator on every bundle under build/. One line per check, full logs on disk."""
+    import platform, plistlib
+    root = pl.parent; fails = 0; to = setting(pl, "verify_timeout")
+    found = {e: sorted(p for p in (root / "build").rglob("*." + e) if p.is_dir() or p.is_file()) for e in ("clap", "vst3", "component")} if (root / "build").is_dir() else {}
+    found = {e: [p for p in ps if "CMakeFiles" not in p.parts] for e, ps in found.items()}
+    if not any(found.values()): print("FAIL validate: no built plugin bundles under build/ — build first"); return 1
+    def run(name, cmd):
+        nonlocal fails
+        code, out, secs = run_quiet(cmd, root, pl / "logs" / ("validate-%s.log" % slug(name)), to)
+        if code: fails += 1; print("FAIL %s (exit %d) — full log .planning/logs/validate-%s.log\n%s" % (name, code, slug(name), fail_excerpt(out, 20)))
+        else: print("PASS %s (%ds)" % (name, secs))
+    cv, pv = tool_path("clap-validator"), tool_path("pluginval")
+    for b in found.get("clap", []):
+        if cv: run("clap-validator " + b.name, '"%s" validate "%s"' % (cv, b))
+        else: fails += 1; print("FAIL clap-validator: not installed — gsdf kit tools")
+    for b in found.get("vst3", []):
+        if pv: run("pluginval " + b.name, '"%s" --strictness-level 10 --validate-in-process --validate "%s"' % (pv, b))
+        else: fails += 1; print("FAIL pluginval: not installed — gsdf kit tools")
+    if platform.system() == "Darwin":
+        for b in found.get("component", []):
+            try:
+                ac = plistlib.loads((b / "Contents" / "Info.plist").read_bytes())["AudioComponents"][0]
+                t, st, mf = ac["type"], ac["subtype"], ac["manufacturer"]
+            except Exception as e:
+                fails += 1; print("FAIL auval %s: cannot read its AudioComponents (%s)" % (b.name, e)); continue
+            dst = Path.home() / "Library/Audio/Plug-Ins/Components" / b.name
+            if dst.resolve() != b.resolve():
+                if dst.exists() or dst.is_symlink(): shutil.rmtree(dst) if dst.is_dir() and not dst.is_symlink() else dst.unlink()
+                dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(b, dst)
+            subprocess.run(["killall", "-9", "AudioComponentRegistrar"], capture_output=True)
+            run("auval " + b.name, "auval -v %s %s %s" % (t, st, mf))
+    cfg = config(pl)
+    rec = (cfg.get("kit") or {}).get("upstream")
+    if rec and rec != info.get("commit"):
+        print("NOTE the kit changed since this plugin was linked (%s → %s): its render-compare must pass before it ships (rules P5)" % (rec[:12], info.get("commit", "?")[:12]))
+    if not fails and rec != info.get("commit"):
+        cfg = config(pl, strict=True); cfg.setdefault("kit", {})["upstream"] = info.get("commit", ""); save_config(pl, cfg)
+    return 1 if fails else 0
+
+
+# =====================================================================================
 # Hooks — the four GSDF keeps (S2). One Python process each; they never fail loudly.
 # =====================================================================================
 SECRET_OK_SUFFIX = ("example", "sample", "template", "dist")
@@ -1507,6 +1668,15 @@ def build_parser():
     c = add("commit-check", "check a commit message against the commit rules"); c.add_argument("message", nargs="*"); c.add_argument("--hook", action="store_true", help="read a PreToolUse hook payload on stdin")
     u = add("update", "compare with GitHub and reinstall when behind")
     for f in ("--check", "--force", "--main", "--bg", "--probe"): u.add_argument(f, action="store_true")
+    kp = add("kit", "the plugin kit: status | path | tools | new | link | validate")
+    kss = kp.add_subparsers(dest="sub", metavar="<sub>")
+    kss.add_parser("status", help="installed kit, pinned Sonore commit, validators")
+    kss.add_parser("path", help="the SDK folder (SONORE_SDK_SOURCE)")
+    kss.add_parser("tools", help="download the pinned validators (pluginval, clap-validator)")
+    n = kss.add_parser("new", help="generate a plugin project from the kit"); n.add_argument("name", nargs="+"); n.add_argument("--dir"); n.add_argument("--vendor"); n.add_argument("--instrument", action="store_true")
+    kss.add_parser("link", help="wire this project to the kit: MCP server, skill, kit version, validate step")
+    kss.add_parser("validate", help="clap-validator, pluginval 10 and auval on every built bundle")
+    kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders")
     add("statusline", "Claude Code status line")
     add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "context", "session"])
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")
@@ -1521,6 +1691,10 @@ def main(argv):
         return print("gsdf %s  (%s)%s" % (VERSION, Path(__file__).resolve(), "\n%d open bug report(s) — gsdf bugs" % n if n else ""))
     c = a.cmd
     if c == "hook": sys.exit(cmd_hook(a.name))
+    if c == "kit":
+        r = cmd_kit(a)
+        if isinstance(r, int): sys.exit(r)
+        return
     if c == "statusline":
         try: return cmd_statusline()
         except Exception: return print("gsdf")

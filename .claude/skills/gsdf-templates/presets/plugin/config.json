@@ -1,16 +1,9 @@
 {
   "ui_first": true,
+  "rebuild": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release && gsdf kit install",
   "verify": {
-    "build": "cmake --build build --config Release",
-    "test": "ctest --test-dir build --output-on-failure",
-    "clap_validator": {
-      "skip": "until the plugin kit ships: clap-validator validate <the built .clap>"
-    },
-    "pluginval": {
-      "skip": "until the plugin kit ships: pluginval --strictness-level 10 <the built .vst3>"
-    },
-    "auval": {
-      "skip": "until the plugin kit ships: auval -v <type> <subtype> <manufacturer>"
-    }
+    "build": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release",
+    "test": "ctest --test-dir build -C Release --output-on-failure",
+    "validate": "gsdf kit validate"
   }
 }
