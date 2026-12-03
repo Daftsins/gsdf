@@ -1,6 +1,6 @@
 # GSDF Style Guide by Daftsins — plugins
 
-The look for an audio-plugin GUI (JUCE + React WebView) whose project names no other style.
+The look for an audio-plugin GUI (a WebView UI over any plugin framework) whose project names no other style.
 The code in `assets/plugin/` is the spec; this page says how to use it. Look at
 `assets/plugin/reference-mockup.png` first (a tape demo) — that is the target — and open
 `reference-mockup.html` to see the signal move and the glass refract.

@@ -25,7 +25,7 @@ gradients, no shadows, no glow. The mood: the 80s imagined the future, but hyper
 
 | Building | Read | Target picture | Before showing the user |
 |---|---|---|---|
-| An audio plugin GUI (VST3/AU/CLAP, JUCE + WebView) | `plugin.md` | `assets/plugin/reference-mockup.png` | `checklist-plugin.md` |
+| An audio plugin GUI (VST3/AU/CLAP, WebView) | `plugin.md` | `assets/plugin/reference-mockup.png` | `checklist-plugin.md` |
 | A tool or app: the Moss editor, Electron, desktop, a web tool | `app.md` | `assets/app/reference-mockup.png` | `checklist-app.md` |
 
 Both halves use **one component set** (`assets/plugin/components/`) and **one set of rules**; the

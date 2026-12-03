@@ -2,7 +2,7 @@
 // The one drag behaviour every continuous control shares (BarSlider, the opt-in Knob).
 // Values are NORMALISED 0..1; the caller maps to/from the parameter range.
 //
-//   pointerdown   capture, onBegin()            (-> JUCE beginGesture)
+//   pointerdown   capture, onBegin()            (-> host begin-gesture)
 //   pointermove   local value moves; onChange(v) at most once per frame (-> setParam)
 //   pointerup     onChange(final), onEnd()      (-> endGesture)
 //   Shift         fine: x0.1
