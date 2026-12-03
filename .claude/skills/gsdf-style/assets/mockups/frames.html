@@ -1,0 +1,108 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Frame test</title>
+<link href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+@font-face{font-family:Mluvka;src:url(https://cdn.jsdelivr.net/gh/FungiType/Mluvka@main/export/Web%20variable/Mluvka-variable-web.woff2) format('woff2');font-weight:100 900}
+:root{--ink:#E8E4DA;--dim:#7a776f;--line:#34322e;--acc:#E8A33B}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:var(--ink);font:400 11px Mluvka,sans-serif;padding:28px;display:flex;gap:28px;align-items:flex-start}
+.col{width:400px}
+.cap{font:400 10px 'Azeret Mono';color:var(--dim);margin-bottom:10px;letter-spacing:.04em;text-transform:uppercase}
+.note{font:400 10px/1.5 'Azeret Mono';color:var(--dim);margin-top:10px}
+.n{font-family:'Azeret Mono';font-size:10px}
+.p{border:1px solid var(--ink);position:relative}
+.hd{display:flex;align-items:center;gap:8px;height:32px;padding:0 0 0 10px;border-bottom:1px solid var(--ink)}
+.hd .name{font-weight:700;font-size:13px;letter-spacing:.01em}
+.hd .sp{flex:1}
+.dd{border:1px solid var(--ink);height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 6px;min-width:96px;gap:8px}
+.ib{border:1px solid var(--ink);height:20px;min-width:20px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+.menu{width:12px;height:9px;border-top:1px solid var(--ink);border-bottom:1px solid var(--ink);position:relative}
+.menu::after{content:"";position:absolute;left:0;right:0;top:3px;border-top:1px solid var(--ink)}
+.mark{width:15px;height:15px;flex:none}
+.mark{fill:var(--ink)}
+.ctab{align-self:stretch;background:var(--acc);color:#000;display:flex;align-items:center;padding:0 10px 0 18px;clip-path:polygon(12px 0,100% 0,100% 100%,0 100%);font:500 10px 'Azeret Mono';letter-spacing:.04em}
+.sec{display:flex;align-items:center;gap:6px;padding:10px 10px 6px}
+.sec::after{content:"";flex:1;height:1px;background:var(--line)}
+.win{margin:0 10px;border:1px solid var(--ink)}
+.win .t{display:flex;justify-content:space-between;padding:2px 6px;background:var(--ink);color:#000;font-size:10px}
+.win svg{display:block}
+.patch{position:relative;height:84px;margin:0 10px}
+.patch svg{position:absolute;inset:0}
+.node{position:absolute;border:1px solid var(--ink);background:#000;padding:2px 6px 2px 4px;display:flex;align-items:center;gap:5px}
+.node i{width:8px;height:8px;border:1px solid var(--ink);border-radius:50%}
+.node.on i{background:var(--acc);border-color:var(--acc)}
+.node::after{content:"";position:absolute;left:-1px;bottom:-4px;width:6px;height:4px;background:var(--ink)}
+.pct{position:absolute;font:400 9px 'Azeret Mono';color:var(--dim);background:#000;padding:0 2px}
+.row{display:flex;align-items:center;padding:3px 10px;gap:8px}
+.row .l{width:70px}
+.bar{flex:1;height:12px;border:1px solid var(--ink);position:relative}
+.bar b{position:absolute;top:0;bottom:0;left:0;background:var(--ink)}
+.bar.a b{background:var(--acc)}
+.row .v{width:62px;text-align:right}
+.split{display:flex;gap:10px;padding:8px 10px 10px;align-items:flex-end}
+.seg{display:flex;gap:4px}
+.seg span{border:1px solid var(--ink);padding:2px 7px}
+.seg span.on{background:var(--ink);color:#000;clip-path:polygon(0 0,100% 0,100% 60%,calc(100% - 6px) 100%,0 100%)}
+.nb{display:flex;align-items:center;gap:6px;margin-left:auto}
+.nb .box{border:1px solid var(--ink);padding:2px 8px;min-width:64px;text-align:right}
+.nb .box.hover{outline:1px solid var(--acc);outline-offset:2px}
+.ft{display:flex;align-items:center;gap:8px;height:22px;border-top:1px solid var(--ink);padding:0 10px;color:var(--dim)}
+.ft b{color:var(--ink);font-weight:500}
+.ft .sp{flex:1}
+</style></head><body>
+
+<svg width="0" height="0" style="position:absolute"><symbol id="mill" viewBox="40 30 160 180"><path fill-rule="evenodd" d="M50.45 200V89.18C50.45 79.53 56.85 71.09 66.03 68.41C75.3 65.72 85.22 69.52 90.32 77.68C92.92 81.3 97.56 82.87 101.82 81.48C106.18 80.18 109.06 76.2 109.06 71.65V55.24C109.06 48.93 112.95 43.18 118.89 40.96C124.82 38.73 131.59 40.49 135.77 45.22L184.92 101.88C187.88 105.41 189.55 109.77 189.55 114.31V176.82L143.18 200H50.45ZM125.75 118.85H102.57V130.45H125.75V118.85ZM90.97 142.04H67.79V153.63H90.97V142.04ZM90.97 118.85H67.79V130.45H90.97V118.85ZM125.75 142.04H102.57V153.63H125.75V142.04Z"/></symbol></svg>
+
+<template id="body">
+ <div class="sec">signal path</div>
+ <div class="patch">
+  <svg width="378" height="84"><g stroke="#E8E4DA" fill="none"><path d="M44 18 C 100 18, 110 52, 160 52"/><path d="M200 52 C 260 52, 270 18, 318 18"/><path d="M200 52 C 260 52, 270 74, 318 74"/></g></svg>
+  <div class="node" style="left:0;top:8px"><i></i>input</div>
+  <div class="node on" style="left:146px;top:42px"><i></i>tape</div>
+  <div class="node" style="left:304px;top:8px"><i></i>wet</div>
+  <div class="node" style="left:304px;top:64px"><i></i>dry</div>
+  <span class="pct" style="left:262px;top:26px">62%</span><span class="pct" style="left:262px;top:62px">38%</span>
+ </div>
+ <div class="sec">wow &amp; flutter</div>
+ <div class="win"><div class="t"><span>scope</span><span class="n">0.42 Hz</span></div>
+  <svg width="358" height="70" viewBox="0 0 358 70"><g stroke="#34322e"><line x1="0" y1="35" x2="358" y2="35"/><line x1="89" y1="0" x2="89" y2="70"/><line x1="179" y1="0" x2="179" y2="70"/><line x1="268" y1="0" x2="268" y2="70"/></g>
+  <path id="w" fill="none" stroke="#E8A33B" stroke-width="1.2"/></svg></div>
+ <div class="sec">drive</div>
+ <div class="row"><span class="l">wobble</span><span class="bar a"><b style="width:52%"></b></span><span class="v n">52 %</span></div>
+ <div class="row"><span class="l">hpf</span><span class="bar"><b style="width:24%"></b></span><span class="v n">90 Hz</span></div>
+ <div class="row"><span class="l">compress</span><span class="bar"><b style="width:70%"></b></span><span class="v n">+4.5 dB</span></div>
+ <div class="split"><div class="seg"><span>ferric</span><span class="on">chrome</span><span>metal</span></div>
+  <div class="nb"><span>delay</span><span class="box n hover">120 ms</span></div></div>
+</template>
+
+<div class="col"><div class="cap">1 · Quiet frame (your pick)</div>
+ <div class="p">
+  <div class="hd"><svg class="mark"><use href="#mill"/></svg><span class="name">tape demo</span><span class="sp"></span>
+   <span class="dd">warm <span>▾</span></span><span class="ib" style="border:0;padding-right:10px"><span class="menu"></span></span></div>
+  <div class="slot"></div>
+  <div class="ft"><b>delay</b> time between the dry and the tape copy</div>
+ </div><div class="note">Name, preset, menu. Footer is just the hint line. Mark top-left.</div></div>
+
+<div class="col"><div class="cap">2 · Slate frame</div>
+ <div class="p">
+  <div class="hd"><span class="name" style="text-transform:uppercase;letter-spacing:.06em">tape demo</span><span class="n" style="color:var(--dim)">SM-04</span><span class="sp"></span>
+   <span class="dd">warm <span>▾</span></span><span class="ib n">◂</span><span class="ib n" style="margin-left:-5px">▸</span><span class="ib n">⏻</span><span class="ib" style="border:0;padding-right:10px"><span class="menu"></span></span></div>
+  <div class="slot"></div>
+  <div class="ft"><svg class="mark" style="width:11px;height:11px"><use href="#mill"/></svg><b>delay</b> time between dry and tape<span class="sp"></span><span class="n">v1.0 · T03</span></div>
+ </div><div class="note">Product code, preset arrows, bypass. Footer: mark, hint, version/take like a slate.</div></div>
+
+<div class="col"><div class="cap">3 · Corner-tab frame</div>
+ <div class="p">
+  <div class="hd" style="padding-right:0"><span class="name">tape demo</span><span class="sp"></span>
+   <span class="dd">warm <span>▾</span></span><span class="ib"><span class="menu"></span></span><span class="ctab">SM-04</span></div>
+  <div class="slot"></div>
+  <div class="ft"><svg class="mark" style="width:11px;height:11px"><use href="#mill"/></svg><b>delay</b> time between the dry and the tape copy</div>
+ </div><div class="note">Product colour lives in a slanted corner tab with the code; mark bottom-left, Lux-style.</div></div>
+
+<script>
+const t=document.getElementById('body');
+document.querySelectorAll('.slot').forEach(s=>s.replaceWith(t.content.cloneNode(true)));
+let d='';for(let x=0;x<=358;x+=2){const y=35+Math.sin(x/18)*14*Math.sin(x/90+.6)+Math.sin(x/5.3)*2.5;d+=(x?'L':'M')+x+' '+y.toFixed(1)}
+document.querySelectorAll('path#w').forEach(p=>p.setAttribute('d',d));
+</script>
+</body></html>

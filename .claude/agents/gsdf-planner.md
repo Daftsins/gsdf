@@ -75,7 +75,7 @@ spawn prompt says `--research`, research anyway; `--skip-research`, don't.
 `gsdf cfg ui_style` is `gsdf`, the plan's UI tasks say: "load the `gsdf-style` skill and follow
 it" — plugin half for an audio plugin, app half for anything else. A mockup phase writes its 2–3
 mockups as self-contained HTML in `.planning/design/`, each a real variant, not a recolour. If
-the context records a **signature piece**, it is part of the UI tasks, not an afterthought.
+the context records a **flex piece**, it is part of the UI tasks, not an afterthought.
 
 ### 2. Decompose
 

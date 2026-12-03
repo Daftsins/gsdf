@@ -1,7 +1,13 @@
 /* base.css — GSDF Style Guide by Daftsins · plugin half.
    Copy to the top of ui/src/App.css (or import it right after index.css).
-   Resets, the stage + canvas (flat black), shared type, the plain button, zones and section heads.
-   Binds only to tokens.css roles. No hex below this line. */
+   Resets, the stage + canvas, shared type, sections, the plain button, the select.
+   Binds only to tokens.css roles. No hex below this line.
+
+   THE THREE RULES THIS FILE ENCODES
+   1. Everything is a 1px bone line on black. Fills are rare and mean something.
+   2. Hover / selected / dragging / on = the control's OWN lines and words turn the
+      product colour (--ink-live). No outlines, no offsets, no washes, no transitions.
+   3. Words are lowercase Mluvka; numbers, units and codes are Azeret Mono. */
 
 html, body, #root {
   width: 100%;
@@ -9,7 +15,8 @@ html, body, #root {
   overflow: hidden;
   background: var(--color-bg);
   color: var(--ink-text);
-  font-family: var(--font-body);
+  font-family: var(--font-word);
+  font-weight: var(--weight-word);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
@@ -20,7 +27,6 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 button {
   font: inherit;
   letter-spacing: inherit;
-  text-transform: inherit;
   color: inherit;
   background: none;
   border: 0;
@@ -28,10 +34,12 @@ button {
   cursor: pointer;
 }
 button:disabled { cursor: default; }
-:focus-visible { outline: var(--hair) solid var(--ink-dim); outline-offset: 1px; }
+:focus-visible { outline: none; }
+:focus-visible:not(.bar):not(.nb) { color: var(--ink-live); }
 
 /* ── stage + canvas: PluginCanvas.tsx scales .app-canvas as one piece ──
-   The canvas is a column: masthead · (tabs) · .body · (status). Only .body flexes. */
+   The canvas is a column: header · (tabs) · .body · hint line. Only .body flexes.
+   The canvas itself carries the outer 1px bone frame. */
 .app-stage {
   position: relative;
   width: 100%;
@@ -50,87 +58,108 @@ button:disabled { cursor: default; }
   background: var(--color-bg);
   color: var(--ink-text);
   font-size: var(--text-md);
-  text-transform: uppercase;
-  letter-spacing: var(--track-body);
-  line-height: 1;
+  letter-spacing: var(--track-word);
+  line-height: 1.2;
+  border: var(--hair) solid var(--ink-text);
   display: flex;
   flex-direction: column;
 }
-.app-canvas > .body { flex: 1; min-height: 0; display: grid; }
-.app-canvas canvas { display: block; image-rendering: pixelated; }
+.app-canvas > .body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-bottom: var(--space-3); }
+.app-canvas > .body > * { flex: none; }          /* sections keep their size; a .fill child takes the rest */
+.app-canvas > .body > .fill { flex: 1; min-height: 0; }
+.app-canvas canvas { display: block; }
 
-/* Rows stack in the flow. The modal is excluded: it positions itself (absolute,
-   z 50), and so does the preset menu (.pm) — giving them position:relative here would
-   drop them into the flow and let them
-   escape the canvas. The ground is flat black: no grain, no noise, no texture. */
+/* Rows stack in the flow; the modal and the preset menu position themselves. */
 .app-canvas > :not(.modal-backdrop):not(.pm) { position: relative; z-index: 1; }
-.app-canvas > .mh { z-index: 3; }   /* masthead menus drop over everything */
+.app-canvas > .hd { z-index: 3; }   /* header menus drop over everything */
 
-/* ── shared type ──
-   Two inks do the hierarchy: labels dim, the things they label bone. */
-.lbl  { color: var(--ink-dim);  font-size: var(--text-md); white-space: nowrap; }
-.val  { color: var(--ink-text); font-size: var(--text-sm); text-align: right; white-space: pre; font-variant-numeric: tabular-nums; }
-.num  { font-family: var(--font-display); color: var(--ink-text); font-size: var(--text-md); letter-spacing: 0.06em; }
-.cap  { color: var(--ink-dim);  font-size: var(--text-md); white-space: nowrap; }   /* a section head's right-hand status */
-.now  { color: var(--ink-live); }   /* ONLY the name of the thing that is now — selected item, hint title */
+/* ── shared type ── */
+.lbl  { color: var(--ink-text); font-size: var(--text-md); white-space: nowrap; }
+.dim  { color: var(--ink-dim); }
+.num, .val {
+  font-family: var(--font-num);
+  font-weight: var(--weight-num);
+  font-size: var(--text-sm);
+  letter-spacing: var(--track-num);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+.val  { color: var(--ink-text); text-align: right; }
+.unit { color: var(--ink-dim); }   /* "120 ms": the unit may be dimmed, never the number */
+.now  { color: var(--ink-live); }  /* the thing that is live, selected or hovered */
 
-/* music text (icons/MusicText.tsx): case kept, accidentals are pixel glyphs */
-.music { display: inline-flex; align-items: baseline; white-space: pre; text-transform: none; }
+/* music text (icons/MusicText.tsx): case kept, accidentals are drawn glyphs */
+.music { display: inline-flex; align-items: baseline; white-space: pre; }
 .music .acc { flex: none; margin: 0 1px; }
 
-/* ── zones: the body's columns, split by one hairline ── */
-.zone { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.zone + .zone { border-left: var(--hair) solid var(--ink-rule); }
-.zone-pad { padding: 0 var(--space-3); }
-
-/* a section head: LABEL ········ status, one fixed row */
-.sec-hd {
+/* ── sections: "label ──────────" — a word, then a rule to the edge ──
+   The body is one column of sections. Use two columns (.cols) only when the
+   window is wide; split them by one bone line. */
+.sec {
   flex: none;
-  height: var(--row-head);
+  height: var(--row-sec);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
   padding: 0 var(--space-3);
-}
-.zone-pad .sec-hd, .sec-hd--flush { padding: 0; }
-.hr { flex: none; height: var(--hair); background: var(--ink-rule); margin: var(--space-4) 0; }
-.stack { display: flex; flex-direction: column; gap: var(--space-2); }
-.foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-3); }
-
-/* ── the plain button: a FILLED raised block (alive:medium), no border.
-      pressed / on = accent ground, black text. --line = hairline box (the presets button). ── */
-.btn {
-  height: var(--ctl-md);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-3);
-  background: var(--ink-raised);
   color: var(--ink-text);
   font-size: var(--text-md);
   white-space: nowrap;
 }
-.btn--sm { height: var(--ctl-sm); padding: 0 var(--space-2); font-size: var(--text-xs); }
-.btn:hover:not(:disabled) { background: var(--ink-rule); }
-.btn[aria-pressed="true"], .btn.on { background: var(--ink-live); color: var(--ink-on-accent); }
-.btn--line { background: none; border: var(--hair) solid var(--ink-rule); }
-.btn--line:hover:not(:disabled) { background: none; border-color: var(--ink-text); }
-.btn:disabled { background: var(--ink-hair); color: var(--ink-rule); }
+.sec::after { content: ""; flex: 1; height: var(--hair); background: var(--ink-line); }
+.sec .cap { order: 2; color: var(--ink-dim); font-family: var(--font-num); font-size: var(--text-sm); }   /* optional status after the rule */
+.pad { padding: 0 var(--space-3); }
+.stack { display: flex; flex-direction: column; gap: var(--space-1); }
+.row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.gap { flex: 1; }
+.cols { flex: 1; min-height: 0; display: flex; }
+.cols > * { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cols > * + * { border-left: var(--hair) solid var(--ink-text); }
 
-/* ── a native select, flattened ── */
+/* ── the plain button: a 1px bone box with a lowercase word (and/or an icon) ──
+   hover   = box and word turn the product colour
+   pressed = bone fill, black word, slanted bottom-right corner (like an active tab)
+   on      = product-colour fill, black word (a latched state: bypass, record arm, sync)
+   Reserved colours: .btn--rec turns --color-rec when on. */
+.btn {
+  height: var(--ctl-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: var(--hair) solid var(--ink-text);
+  color: var(--ink-text);
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) { border-color: var(--ink-live); color: var(--ink-live); }
+.btn[aria-pressed="true"] {
+  background: var(--ink-text);
+  color: var(--ink-on-bone);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--tab-cut)), calc(100% - var(--tab-cut)) 100%, 0 100%);
+}
+.btn.on { background: var(--ink-live); border-color: var(--ink-live); color: var(--ink-on-live); }
+.btn--rec.on { background: var(--color-rec); border-color: var(--color-rec); }
+.btn--bare { border-color: transparent; padding: 0 var(--space-1); }
+.btn:disabled { border-color: var(--ink-rule); color: var(--ink-rule); }
+
+/* ── a native select, flattened: the same box as .btn with a ▾ ── */
 .select {
-  height: var(--ctl-sm);
+  height: var(--ctl-h);
   padding: 0 var(--space-1);
-  border: var(--hair) solid var(--ink-rule);
+  border: var(--hair) solid var(--ink-text);
   border-radius: var(--radius);
   background: var(--color-bg);
   color: var(--ink-text);
-  font-family: var(--font-body);
+  font-family: var(--font-word);
   font-size: var(--text-md);
-  letter-spacing: var(--track-body);
-  text-transform: uppercase;
 }
-.select:hover, .select:focus { border-color: var(--ink-text); outline: none; }
+.select:hover, .select:focus { border-color: var(--ink-live); color: var(--ink-live); outline: none; }
 .select option { background: var(--color-bg); color: var(--ink-text); }
+
+/* scrollbars: a bone hairline thumb, no track */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--ink-rule); }
+::-webkit-scrollbar-thumb:hover { background: var(--ink-live); }

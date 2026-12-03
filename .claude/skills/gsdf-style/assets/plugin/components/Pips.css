@@ -1,8 +1,10 @@
-/* Pips.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
+/* Pips.css — GSDF Style Guide by Daftsins. Roles only, no hex.
+   A stepped meter: 1px boxes, lit ones filled bone. Held = product colour. */
 .pips { display: inline-flex; gap: 3px; flex: none; touch-action: none; }
-.pips i { width: var(--pip-w); height: var(--pip-h); background: var(--ink-raised); }
+.pips i { width: 12px; height: 9px; border: var(--hair) solid var(--ink-text); }
 .pips i.on { background: var(--ink-text); }
-.pips.is-empty i { background: var(--ink-hair); }
+.pips.is-empty i { border-color: var(--ink-rule); }
 .pips--ctl { cursor: pointer; padding: 3px 0; }
-.pips--ctl:hover i:not(.on) { background: var(--ink-rule); }
-.pips.is-held i.on { background: var(--ink-live); }
+.pips--ctl:hover i { border-color: var(--ink-live); }
+.pips--ctl:hover i.on, .pips.is-held i.on { background: var(--ink-live); }
+.pips.is-held i { border-color: var(--ink-live); }

@@ -1,16 +1,16 @@
-// Segment.tsx — GSDF Style Guide by Daftsins (alive:medium's SUPPLY and TRACK/BUS rows).
+// Segment.tsx — GSDF Style Guide by Daftsins .
 // A choice parameter as joined cells, 1px --ink-rule gaps between them:
 //
 //   SUPPLY [REG|STK|TRD|FAIL]        size="sm", label left (dim)
 //          [   TRACK   |    BUS   ]   size="md" (default)
 //
 //   off     --ink-dim text on black, --ink-text on hover
-//   chosen  BONE ground, black text (a choice among siblings is bone; the accent is
+//   chosen  BONE fill, black word, slanted corner (a choice among siblings is bone; the product colour is
 //           kept for on/live states)
 //   hint    every option announces ITSELF: hovering FAIL shows "SUPPLY · FAILING  A
 //           failing supply. Big hits nearly stall the tape…" before the user clicks.
 // Options may be text, an icon, or both. 2..8 options; more is a List or a <select>.
-// Toggle (below) is the two-state version: one button, pressed = accent.
+// Toggle (below) is the two-state version: one .btn, pressed = bone fill (a latched on-state uses .btn.on).
 import type { ReactNode } from 'react';
 import Icon from '../icons/Icon';
 import type { PixelIconName } from '../icons/pixel-icons';
@@ -62,7 +62,7 @@ export function Segment({ options, value, onChange, ariaLabel, label, size = 'md
   );
 }
 
-/** A two-state switch: a filled .btn; pressed = accent ground, black text/icon. */
+/** A two-state switch: a .btn; pressed = bone fill, black word, slanted corner. */
 export function Toggle({ on, onChange, icon, children, title, hint }: {
   on: boolean;
   onChange: (on: boolean) => void;

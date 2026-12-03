@@ -1,12 +1,14 @@
-/* BarSlider.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
+/* BarSlider.css — GSDF Style Guide by Daftsins. Roles only, no hex.
+   label (Mluvka, bone) · an outlined 1px bone box with a bone fill · value (Azeret).
+   hover / drag: label, box, fill and value all turn the product colour. Instantly. */
 .bar-row {
-  --bar-lbl: 40px;
-  --bar-val: 60px;
+  --bar-lbl: 64px;
+  --bar-val: 58px;
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  height: 16px;
+  height: var(--row-ctl);
 }
 .bar-lbl {
   width: var(--bar-lbl);
@@ -14,7 +16,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  color: var(--ink-dim);
+  color: var(--ink-text);
   font-size: var(--text-md);
   white-space: nowrap;
 }
@@ -23,25 +25,30 @@
   flex: none;
   text-align: right;
   color: var(--ink-text);
+  font-family: var(--font-num);
   font-size: var(--text-sm);
+  letter-spacing: var(--track-num);
   white-space: pre;
   font-variant-numeric: tabular-nums;
 }
-
 .bar {
   position: relative;
   flex: 1;
   min-width: 0;
   height: var(--bar-h);
-  background: var(--ink-hair);
+  border: var(--hair) solid var(--ink-text);
   cursor: ew-resize;
   touch-action: none;
 }
 .bar-fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--ink-text); pointer-events: none; }
-.bar-zero { position: absolute; top: -2px; bottom: -2px; width: 1px; margin-left: -1px; background: var(--ink-dim); pointer-events: none; }
+.bar-zero { position: absolute; top: -3px; bottom: -3px; width: 1px; margin-left: -1px; background: var(--ink-text); pointer-events: none; }
 
-.bar-row:hover .bar-lbl, .bar-row.is-dragging .bar-lbl { color: var(--ink-text); }
-.bar-row.is-dragging .bar-fill { background: var(--ink-live); }
-.bar-row.is-disabled .bar { cursor: default; }
+.bar-row:hover .bar-lbl, .bar-row:hover .bar-val, .bar-row.is-dragging .bar-lbl, .bar-row.is-dragging .bar-val { color: var(--ink-live); }
+.bar-row:hover .bar, .bar-row.is-dragging .bar { border-color: var(--ink-live); }
+.bar-row:hover .bar-fill, .bar-row:hover .bar-zero, .bar-row.is-dragging .bar-fill, .bar-row.is-dragging .bar-zero { background: var(--ink-live); }
+/* the product's one "hero" parameter may rest in the product colour (one per panel) */
+.bar-row.is-hero .bar-fill { background: var(--ink-live); }
+
+.bar-row.is-disabled .bar { cursor: default; border-color: var(--ink-rule); }
 .bar-row.is-disabled .bar-fill { background: var(--ink-rule); }
 .bar-row.is-disabled .bar-val, .bar-row.is-disabled .bar-lbl { color: var(--ink-rule); }

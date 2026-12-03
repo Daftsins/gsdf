@@ -6,7 +6,7 @@
 //   - 1-bit: a cell is ink or empty. No anti-aliasing, no strokes, no curves, no alpha
 //   - lines are 1 cell; masses are solid with cut-outs (the dice, the lock body)
 //   - the glyph sits inside cells 0..9 with at least one empty row OR column of air
-//   - fill = currentColor, so the icon takes its button's ink (bone / dim / black-on-accent)
+//   - fill = currentColor, so the icon takes its button's ink (bone / dim / product colour / black on a fill)
 //
 // To add an icon: draw it below as ten strings of ten chars, '#' = ink, '.' = empty.
 // Icon.tsx turns the bitmap into one crisp SVG path at runtime.

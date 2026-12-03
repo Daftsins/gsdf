@@ -1,31 +1,35 @@
-/* Segment.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
-.seg {
-  display: grid;
-  gap: 1px;
-  background: var(--ink-rule);
-  border: var(--hair) solid var(--ink-rule);
-  min-width: 0;
-}
+/* Segment.css — GSDF Style Guide by Daftsins. Roles only, no hex.
+   A row of separate 1px boxes, 4px apart (the Lux Cache look), not a joined strip.
+   chosen = bone fill, black word, slanted bottom-right corner. hover = product colour. */
+.seg { display: flex; gap: var(--space-1); min-width: 0; }
 .seg button {
+  flex: 1;
+  height: var(--ctl-h);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-1);
-  padding: 0 var(--space-1);
-  background: var(--color-bg);
-  color: var(--ink-dim);
+  padding: 0 var(--space-2);
+  border: var(--hair) solid var(--ink-text);
+  color: var(--ink-text);
+  font-size: var(--text-md);
   white-space: nowrap;
-  min-width: 0;
+  min-width: fit-content;
 }
-.seg--md button { height: calc(var(--ctl-md) - 2px); font-size: var(--text-md); }
-.seg--sm button { height: calc(var(--ctl-sm) + 2px); font-size: var(--text-xs); letter-spacing: 0; }
-.seg button:hover:not(:disabled) { color: var(--ink-text); }
-.seg button[aria-checked="true"] { background: var(--ink-text); color: var(--ink-on-bone); }
-.seg button:disabled { color: var(--ink-rule); text-decoration: line-through; }
+.seg--fit button { flex: none; }
+.seg--sm button { height: calc(var(--ctl-h) - 4px); font-size: var(--text-sm); padding: 0 var(--space-1); }
+.seg button:hover:not(:disabled):not([aria-checked="true"]) { border-color: var(--ink-live); color: var(--ink-live); }
+.seg button[aria-checked="true"] {
+  background: var(--ink-text);
+  color: var(--ink-on-bone);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--tab-cut)), calc(100% - var(--tab-cut)) 100%, 0 100%);
+}
+.seg button:disabled { border-color: var(--ink-rule); color: var(--ink-rule); text-decoration: line-through; }
 
 .seg-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .seg-row .seg { flex: 1; }
 .seg-lbl { cursor: help; }
+.seg-row:hover .seg-lbl { color: var(--ink-live); }
 
-/* Toggle = .btn (base.css) + aria-pressed; nothing extra but a fixed min width */
-.tgl { min-width: 48px; }
+/* Toggle = .btn (base.css) + aria-pressed; latched states use .btn.on instead */
+.tgl { min-width: 44px; }

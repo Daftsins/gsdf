@@ -1,9 +1,8 @@
-// hint-core.ts — GSDF Style Guide by Daftsins (from alive:medium's deck caption).
+// hint-core.ts — GSDF Style Guide by Daftsins.
 // The hint system: every control announces itself. Hovering (or focusing) a control
-// puts its hint in the panel's one hint slot (<HintSlot/>, Hint.tsx):
+// puts its hint in the footer hint line (Footer.tsx → <HintSlot/>, Hint.tsx):
 //
-//   TITLE · VALUE  one plain sentence that says what it does to the sound.
-//   [optional preview: what choosing this would give you]
+//   wobble · 52 %  how much the pitch drifts.
 //
 // The title is the control's name (plus its live value while you hover or drag it);
 // for a choice — a segment cell, a list row — it is the OPTION you are pointing at,
@@ -16,13 +15,11 @@
 // No provider = no hints, no errors: useHint degrades to empty props.
 // PluginCanvas mounts the provider, so a plugin gets this for free.
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 
 export interface Hint {
-  title: string;           // the control or option name, UPPERCASE — drawn in the accent
-  text?: string;           // one or two plain sentences, sentence case is fine (rendered uppercase)
-  value?: string;          // live value, appended to the title as "TITLE · VALUE"
-  preview?: ReactNode;     // optional: what this choice would give (bars, a small chart)
+  title: string;           // the control or option name, lowercase — drawn in bone 500
+  text?: string;           // one plain sentence, lowercase, about what it does to the sound
+  value?: string;          // live value, appended as "title · value" (Azeret)
 }
 
 export interface HintApi {

@@ -1,0 +1,154 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Motion test</title>
+<link href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+@font-face{font-family:Mluvka;src:url(https://cdn.jsdelivr.net/gh/FungiType/Mluvka@main/export/Web%20variable/Mluvka-variable-web.woff2) format('woff2');font-weight:100 900}
+:root{--ink:#E8E4DA;--dim:#7a776f;--line:#34322e;--acc:#E8A33B}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:var(--ink);font:400 11px Mluvka,sans-serif;padding:28px;display:flex;gap:40px;align-items:flex-start;user-select:none}
+.col{width:400px}
+.cap{font:400 10px 'Azeret Mono';color:var(--dim);margin-bottom:10px;letter-spacing:.04em;text-transform:uppercase}
+.note{font:400 10px/1.5 'Azeret Mono';color:var(--dim);margin-top:10px}
+.n{font-family:'Azeret Mono';font-size:10px}
+.p{border:1px solid var(--ink)}
+.hd{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-bottom:1px solid var(--ink)}
+.hd b{font-weight:700;font-size:13px}.hd .sp{flex:1}
+.mark{width:15px;height:15px;fill:var(--ink)}
+.dd{border:1px solid var(--ink);height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 6px;min-width:96px;cursor:pointer}
+.tabs{display:flex;gap:4px;padding:10px 10px 0}
+.tabs span{border:1px solid var(--ink);padding:2px 8px;cursor:pointer}
+.tabs span.on{background:var(--ink);color:#000;clip-path:polygon(0 0,100% 0,100% 60%,calc(100% - 6px) 100%,0 100%)}
+.sec{display:flex;align-items:center;gap:6px;padding:10px 10px 6px}
+.sec::after{content:"";flex:1;height:1px;background:var(--line)}
+.patch{position:relative;height:84px;margin:0 10px}
+.patch svg{position:absolute;inset:0;width:100%;height:100%}
+.node{position:absolute;border:1px solid var(--ink);background:#000;padding:2px 6px 2px 4px;display:flex;align-items:center;gap:5px;cursor:pointer}
+.node i{width:8px;height:8px;border:1px solid var(--ink);border-radius:50%}
+.node.on i{background:var(--acc);border-color:var(--acc)}
+.node::after{content:"";position:absolute;left:-1px;bottom:-4px;width:6px;height:4px;background:var(--ink)}
+.win{margin:0 10px;border:1px solid var(--ink);position:relative;overflow:hidden}
+.win .t{display:flex;justify-content:space-between;padding:2px 6px;background:var(--ink);color:#000;font-size:10px}
+.scope{position:relative;height:90px}
+.scope canvas,.lens canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+.lens{position:absolute;width:132px;height:54px;top:18px;left:140px;cursor:grab;border-radius:27px;overflow:hidden}
+.row{display:flex;align-items:center;padding:3px 10px;gap:8px}
+.row .l{width:70px}
+.bar{flex:1;height:12px;border:1px solid var(--ink);position:relative;cursor:ew-resize}
+.bar b{position:absolute;top:0;bottom:0;left:0;background:var(--ink)}
+.bar.a b{background:var(--acc)}
+.row .v{width:62px;text-align:right}
+.meter{display:flex;gap:2px;padding:8px 10px 10px;align-items:center}
+.meter i{flex:1;height:8px;border:1px solid var(--line)}
+.meter i.f{background:var(--ink);border-color:var(--ink)}
+.meter i.f.hot{background:var(--acc);border-color:var(--acc)}
+.ft{display:flex;align-items:center;gap:8px;height:22px;border-top:1px solid var(--ink);padding:0 10px;color:var(--dim)}
+.ft b{color:var(--ink);font-weight:500}
+/* hover = colour change only: the control's own lines and label turn the product colour */
+.in .row:hover .l,.in .row:hover .v{color:var(--acc)}
+.in .row:hover .bar{border-color:var(--acc)}
+.in .row:hover .bar:not(.a) b{background:var(--acc)}
+.in .dd:hover{border-color:var(--acc);color:var(--acc)}
+.in .node:hover{border-color:var(--acc);color:var(--acc)}
+.in .node:hover i{border-color:var(--acc)}
+.in .tabs span:not(.on):hover{border-color:var(--acc);color:var(--acc)}
+.in .tabs span.on{background:var(--ink)}
+.p .row:hover .bar,.p .dd:hover,.p .node:hover,.p .tabs span:not(.on):hover{}
+.fn .row:hover .bar,.fn .dd:hover,.fn .node:hover,.fn .tabs span:not(.on):hover{outline:1px solid var(--acc);outline-offset:2px}
+.fn .row:hover .l{color:var(--acc)}
+.fn .row .l,.fn .bar,.fn .dd,.fn .node,.fn .tabs span{transition:outline-color 100ms ease-out,color 100ms ease-out,background-color 100ms ease-out,outline-offset 100ms ease-out}
+.fn .row .bar,.fn .dd,.fn .node,.fn .tabs span{outline:1px solid transparent;outline-offset:5px}
+.fn .bar b{transition:width 80ms ease-out}
+.extra{overflow:hidden}
+.in .extra{display:none}.in .extra.open{display:block}
+.fn .extra{max-height:0;transition:max-height 120ms ease-out}.fn .extra.open{max-height:80px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><symbol id="mill" viewBox="40 30 160 180"><path fill-rule="evenodd" d="M50.45 200V89.18C50.45 79.53 56.85 71.09 66.03 68.41C75.3 65.72 85.22 69.52 90.32 77.68C92.92 81.3 97.56 82.87 101.82 81.48C106.18 80.18 109.06 76.2 109.06 71.65V55.24C109.06 48.93 112.95 43.18 118.89 40.96C124.82 38.73 131.59 40.49 135.77 45.22L184.92 101.88C187.88 105.41 189.55 109.77 189.55 114.31V176.82L143.18 200H50.45ZM125.75 118.85H102.57V130.45H125.75V118.85ZM90.97 142.04H67.79V153.63H90.97V142.04ZM90.97 118.85H67.79V130.45H90.97V118.85ZM125.75 142.04H102.57V153.63H125.75V142.04Z"/></symbol></svg>
+
+<template id="body">
+ <div class="hd"><svg class="mark"><use href="#mill"/></svg><b>tape demo</b><span class="sp"></span><span class="dd" data-h="preset|load a saved setting">warm <span>▾</span></span></div>
+ <div class="tabs"><span class="on" data-h="tape|the main controls">tape</span><span data-h="age|how worn the tape is">age</span><span data-h="output|levels and mix">output</span></div>
+ <div class="sec">signal path</div>
+ <div class="patch"><svg viewBox="0 0 378 84"><g fill="none" stroke-width="1"><path class="w w1" d="M44 18 C 100 18, 110 52, 160 52"/><path class="w w2" d="M200 52 C 260 52, 270 18, 318 18"/><path class="w w3" d="M200 52 C 260 52, 270 74, 318 74"/></g></svg>
+  <div class="node" style="left:0;top:8px" data-h="input|signal coming in from the track"><i></i>input</div>
+  <div class="node on" style="left:146px;top:42px" data-h="tape|the tape machine; click to open its settings"><i></i>tape</div>
+  <div class="node" style="left:304px;top:8px" data-h="wet|the processed copy, 62 %"><i></i>wet</div>
+  <div class="node" style="left:304px;top:64px" data-h="dry|the untouched copy, 38 %"><i></i>dry</div></div>
+ <div class="extra"><div class="row"><span class="l">bias</span><span class="bar"><b style="width:40%"></b></span><span class="v n">40 %</span></div><div class="row"><span class="l">speed</span><span class="bar"><b style="width:75%"></b></span><span class="v n">15 ips</span></div></div>
+ <div class="sec">wow &amp; flutter</div>
+ <div class="win" data-h="scope|drag the glass to look closer"><div class="t"><span>scope</span><span class="n hz">0.42 Hz</span></div>
+  <div class="scope"><canvas class="sc"></canvas><div class="lens"><canvas class="lc"></canvas></div></div></div>
+ <div class="sec">drive</div>
+ <div class="row" data-h="wobble|how much the pitch drifts; drag to change"><span class="l">wobble</span><span class="bar a"><b style="width:52%"></b></span><span class="v n">52 %</span></div>
+ <div class="row" data-h="hpf|cuts lows below this frequency"><span class="l">hpf</span><span class="bar"><b style="width:24%"></b></span><span class="v n">90 Hz</span></div>
+ <div class="row" data-h="compress|squashes peaks before the tape"><span class="l">compress</span><span class="bar"><b style="width:70%"></b></span><span class="v n">+4.5 dB</span></div>
+ <div class="meter"></div>
+ <div class="ft"><span class="h"><b>wobble</b> how much the pitch drifts</span></div>
+</template>
+
+<div class="col"><div class="cap">A · signal only — hover is a colour change (chosen)</div><div class="p in"></div>
+ <div class="note">Hovered control turns the product colour: its border, fill and label. No outline. Everything snaps instantly. Only wires, scope and meter move with the sound.</div></div>
+<div class="col"><div class="cap">B · short functional — 80–120 ms</div><div class="p fn"></div>
+ <div class="note">Same, but hover outlines settle in, bars glide, the tape node's settings slide open. Signal moves the same way.</div></div>
+<div class="col" style="width:300px"><div class="cap">both: liquid glass flex</div>
+ <div class="note" style="margin-top:0">The scope carries the one flex piece: a glass lens. Drag it along the wave; it magnifies and bends the line under it. Rounded and glossy on purpose: the only non-flat, non-square thing in the UI.<br><br>Try: hover controls, drag bars, click tabs, click the <b style="color:var(--ink)">tape</b> node.</div></div>
+
+<script>
+const T=document.getElementById('body');
+document.querySelectorAll('.p').forEach(p=>p.appendChild(T.content.cloneNode(true)));
+const t0=performance.now();
+function level(t){return Math.max(0,Math.min(1,.55+.35*Math.sin(t*1.7)*Math.sin(t*.43)+.15*Math.sin(t*9.1)))}
+document.querySelectorAll('.p').forEach(p=>{
+ const m=p.querySelector('.meter');for(let i=0;i<24;i++)m.appendChild(document.createElement('i'));
+ const hint=p.querySelector('.ft .h');
+ p.querySelectorAll('[data-h]').forEach(el=>el.addEventListener('mouseenter',()=>{const[a,b]=el.dataset.h.split('|');hint.innerHTML='<b>'+a+'</b> '+b}));
+ p.querySelectorAll('.tabs span').forEach(s=>s.onclick=()=>{p.querySelectorAll('.tabs span').forEach(x=>x.classList.remove('on'));s.classList.add('on')});
+ p.querySelector('.node.on').onclick=()=>p.querySelector('.extra').classList.toggle('open');
+ p.querySelectorAll('.bar').forEach(bar=>{bar.onmousedown=e=>{const mv=ev=>{const r=bar.getBoundingClientRect();const f=Math.max(0,Math.min(1,(ev.clientX-r.left)/r.width));bar.firstChild.style.width=(f*100)+'%';bar.parentNode.querySelector('.v').textContent=Math.round(f*100)+' %'};mv(e);addEventListener('mousemove',mv);addEventListener('mouseup',()=>removeEventListener('mousemove',mv),{once:true})}});
+ const lens=p.querySelector('.lens');lens.onmousedown=e=>{const sx=e.clientX-lens.offsetLeft,sy=e.clientY-lens.offsetTop;lens.style.cursor='grabbing';const mv=ev=>{lens.style.left=Math.max(-20,Math.min(320,ev.clientX-sx))+'px';lens.style.top=Math.max(-10,Math.min(40,ev.clientY-sy))+'px'};addEventListener('mousemove',mv);addEventListener('mouseup',()=>{removeEventListener('mousemove',mv);lens.style.cursor='grab'},{once:true})};
+ const sc=p.querySelector('.sc'),lc=p.querySelector('.lc'),dpr=devicePixelRatio||1;
+ function fit(c){c.width=c.clientWidth*dpr;c.height=c.clientHeight*dpr}
+ fit(sc);fit(lc);
+ p._draw=(t,lv)=>{
+  const W=sc.clientWidth,H=sc.clientHeight,g=sc.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  g.strokeStyle='#34322e';g.lineWidth=1;g.beginPath();for(let x=W/4;x<W;x+=W/4){g.moveTo(x+.5,0);g.lineTo(x+.5,H)}g.moveTo(0,H/2+.5);g.lineTo(W,H/2+.5);g.stroke();
+  const f=x=>H/2+Math.sin(x/18+t*2)*16*lv*Math.sin(x/90+t*.6)+Math.sin(x/5.3+t*7)*3*lv;
+  g.strokeStyle='#E8A33B';g.lineWidth=1.2;g.beginPath();for(let x=0;x<=W;x+=2)x?g.lineTo(x,f(x)):g.moveTo(x,f(x));g.stroke();
+  // ---- liquid glass: refract the scope pixels under a capsule, per pixel ----
+  const lx=lens.offsetLeft,ly=lens.offsetTop,lw=lens.clientWidth,lh=lens.clientHeight;
+  const PW=Math.round(lw*dpr),PH=Math.round(lh*dpr),SW=sc.width,SH=sc.height;
+  const src=g.getImageData(0,0,SW,SH).data,k=lc.getContext('2d'),out=k.createImageData(PW,PH),o=out.data;
+  const R=lh/2,hx=lw/2,hy=lh/2,band=16,zoom=1.18,Lx=-.55,Ly=-.83;
+  const sdf=(x,y)=>{const qx=Math.abs(x-hx)-(hx-R),qy=Math.abs(y-hy)-(hy-R);return Math.hypot(Math.max(qx,0),Math.max(qy,0))+Math.min(Math.max(qx,qy),0)-R};
+  const samp=(x,y,c)=>{const X=Math.round(x*dpr),Y=Math.round(y*dpr);if(X<0||Y<0||X>=SW||Y>=SH)return 0;return src[(Y*SW+X)*4+c]};
+  for(let j=0;j<PH;j++)for(let i=0;i<PW;i++){
+   const x=i/dpr,y=j/dpr,d=sdf(x,y),idx=(j*PW+i)*4;
+   if(d>0){o[idx+3]=0;continue}
+   const e=.5,nx=sdf(x+e,y)-sdf(x-e,y),ny=sdf(x,y+e)-sdf(x,y-e),nl=Math.hypot(nx,ny)||1,Nx=nx/nl,Ny=ny/nl;
+   const t=Math.min(1,-d/band);                    // 0 at the rim, 1 inside the flat middle
+   const slope=1-Math.sqrt(1-(1-t)*(1-t));         // circular bevel: steep at the rim
+   const push=slope*14;                            // how far the rim bends the picture inward
+   let bx=lx+hx+(x-hx)/zoom, by=ly+hy+(y-hy)/zoom; // gentle magnification in the middle
+   bx-=Nx*push; by-=Ny*push;
+   const ca=slope*3.2;                           // colours split only where it bends
+   let r=samp(bx-Nx*ca,by-Ny*ca,0),gg=samp(bx,by,1),b=samp(bx+Nx*ca,by+Ny*ca,2);
+   // a faint body so the glass reads on pure black
+   r+=7;gg+=7;b+=8;
+   // specular rim: bright where the curved edge faces the light, a weaker bounce opposite
+   const facing=-(Nx*Lx+Ny*Ly),rim=Math.pow(1-t,5);
+   const spec=rim*(Math.pow(Math.max(0,facing),2.2)*210+Math.pow(Math.max(0,-facing),3)*70)+(d>-1.1?40:0);
+   o[idx]=Math.min(255,r+spec);o[idx+1]=Math.min(255,gg+spec);o[idx+2]=Math.min(255,b+spec);
+   o[idx+3]=Math.min(255,255*Math.min(1,-d*2));     // anti-aliased edge
+  }
+  k.setTransform(1,0,0,1,0,0);k.putImageData(out,0,0);
+ };
+});
+function tick(){const t=(performance.now()-t0)/1000,lv=level(t);
+ document.querySelectorAll('.p').forEach(p=>{
+  p.querySelectorAll('.w').forEach((w,i)=>{const l=i==2?lv*.6:lv;w.setAttribute('stroke',`rgba(${Math.round(122+110*l)},${Math.round(119+90*l)},${Math.round(111-50*l)},1)`);w.setAttribute('stroke-width',1+l*.8)});
+  const on=Math.round(lv*24);p.querySelectorAll('.meter i').forEach((m,i)=>{m.className=i<on?(i>=19?'f hot':'f'):''});
+  p.querySelector('.hz').textContent=(0.3+lv*.3).toFixed(2)+' Hz';
+  p._draw(t,lv)});
+ requestAnimationFrame(tick)}
+tick();
+</script>
+</body></html>

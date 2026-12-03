@@ -1,0 +1,64 @@
+/* shell.css — GSDF Style Guide by Daftsins · app / tool half. Roles only, no hex.
+   Needs app/tokens.css (index.css), then plugin/base.css, then the plugin component CSS. */
+html, body, #root { background: var(--color-bg); }
+.shell {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg);
+  color: var(--ink-text);
+  font-family: var(--font-word);
+  font-size: var(--text-md);
+  line-height: 1.2;
+  border: var(--hair) solid var(--ink-text);
+}
+.shell-menubar { -webkit-app-region: drag; gap: var(--space-4); }
+.shell-menubar button, .shell-menubar .btn { -webkit-app-region: no-drag; }
+.shell-menu { color: var(--ink-text); font-size: var(--text-md); }
+.shell-menu:hover { color: var(--ink-live); }
+html[data-platform="darwin"] .shell-menubar { padding-left: 78px; }   /* room for the traffic lights */
+
+.shell-grid { flex: 1; min-height: 0; display: grid; }
+.shell-area { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* every pane meets its neighbours with one bone line: right and bottom edges */
+.shell-area { border-right: var(--hair) solid var(--ink-text); border-bottom: var(--hair) solid var(--ink-text); margin: 0 -1px -1px 0; }
+
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane-strip {
+  flex: none;
+  height: var(--strip-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  background: var(--ink-text);
+  color: var(--ink-on-bone);
+  white-space: nowrap;
+}
+.pane-strip .num { color: var(--ink-on-bone); }
+.pane-body { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.pane-body > .win { margin: 0; border: 0; flex: 1; }
+.pane-body > .win .win-strip { display: none; }   /* a pane's strip already names it */
+.pane-body > .win .win-body { flex: 1; }
+
+.shell-status {
+  flex: none;
+  height: var(--row-hint);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  border-top: var(--hair) solid var(--ink-text);
+  white-space: nowrap;
+}
+.shell-status .hint-line { flex: 1; }
+.shell-status-r { color: var(--ink-dim); }
+
+/* inspector rows at tool density: label column + control */
+.insp { display: flex; flex-direction: column; padding: var(--space-1) 0; }
+.insp-row { display: flex; align-items: center; gap: var(--space-2); height: var(--row-ctl); padding: 0 var(--space-3); }
+.insp-row > .lbl { width: 72px; flex: none; }
+.insp-row > .nbx { flex: 1; }
+.insp-row > .nbx .nb { flex: 1; }
+.insp-row .bar-row { flex: 1; }

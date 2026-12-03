@@ -1,14 +1,14 @@
-// List.tsx — GSDF Style Guide by Daftsins (alive:medium's TAPES list).
+// List.tsx — GSDF Style Guide by Daftsins .
 // A scrolling column of selectable rows — presets, models, slots, tapes:
 //
 //   ▌ MV/2            IV
 //   ▌ HX15        ▪   R        ▪ = marker (default / favourite)
-//  [▌ VD-00          [I]]      selected: raised ground, name in the accent, code on an accent chip
+//  [■ vd-00              i]     selected: the row's words, tag and code turn the product colour
 //
 //   tag     a 5x16 block at the left edge: --ink-rule, or a role you pass ('text' | 'dim' | 'live')
 //   name    bone, flexes
 //   code    a short right-aligned code (sm, dim) — a type, a grade, a number
-//   hover   --ink-hair wash; the hint slot shows the row's hint (and its preview)
+//   hover   the row turns the product colour; the footer hint line shows the row's hint
 //   keys    Up / Down move focus between rows; Enter/Space selects (native buttons)
 // Right-click a row -> onContext (e.g. "set as default"); never the WebView menu.
 import { useRef } from 'react';

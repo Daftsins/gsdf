@@ -1,19 +1,17 @@
 // Knob.tsx — GSDF Style Guide by Daftsins.
 // ── OPT-IN ONLY. Not part of the default vocabulary. ──
-// The default continuous control is BarSlider (alive:drums, alive:medium). Use this
+// The default continuous control is BarSlider (or NumberBox). Use this
 // knob ONLY when the user asks for knobs by name, or a project's own style guide names
 // one. Never because a control "feels like a knob", never to fill space, never for a
 // stepped parameter (that is Pips or a Segment). checklist-plugin.md fails a panel
 // with knobs nobody asked for.
 //
-// The pixel knob: a 270° ring of 2x2 square ticks (no arc stroke, no gradient,
-// no pointer cap). Filled ticks = the value; empty ticks = --ink-hair (a faint track).
-// The value sits in the middle in Silkscreen; the label sits under it.
+// The hairline dial: a 1px --ink-line circle, a 1px bone arc over the value range and a
+// tick from the centre to the value. No fill, no 3D, no pointer cap. The value sits
+// UNDER the dial in Azeret, the label under that.
 //
-//   rest      filled ticks --ink-text
-//   hover     empty ticks step up to --ink-rule, the label to --ink-text
-//   dragging  filled ticks become --ink-live (the accent marks "now")
-//   bipolar   fills from the top-centre tick outwards
+//   hover / dragging   arc, tick, value and label turn the product colour
+//   bipolar            the arc grows from the top centre outwards
 //
 // Sizes: 26 (dense rows), 34 (default), 44 (the one hero knob). Nothing else.
 import { useMemo, type ReactNode } from 'react';
@@ -35,40 +33,35 @@ const SWEEP = 270;
 export default function Knob({ value, label, format, size = 34, bipolar, icon, ...drag }: KnobProps) {
   const { value: v, dragging, handlers } = useParamDrag({ ...drag, value, axis: 'y', travel: 160 });
 
-  const ticks = useMemo(() => {
-    const r = size / 2 - 2;
-    const n = Math.max(9, Math.round(((SWEEP / 360) * 2 * Math.PI * r) / 3.5));
-    return Array.from({ length: n }, (_, i) => {
-      const a = ((START + (i * SWEEP) / (n - 1)) * Math.PI) / 180;
-      return {
-        x: Math.round(size / 2 + r * Math.cos(a) - 1),
-        y: Math.round(size / 2 + r * Math.sin(a) - 1),
-        t: i / (n - 1),
-      };
-    });
+  const geo = useMemo(() => {
+    const c = size / 2, r = size / 2 - 1.5;
+    const pt = (t: number) => {
+      const a = ((START + t * SWEEP) * Math.PI) / 180;
+      return [c + r * Math.cos(a), c + r * Math.sin(a)] as const;
+    };
+    const arc = (t0: number, t1: number) => {
+      if (t1 - t0 < 0.002) return '';
+      const [x0, y0] = pt(t0), [x1, y1] = pt(t1);
+      const large = (t1 - t0) * SWEEP > 180 ? 1 : 0;
+      return `M${x0} ${y0}A${r} ${r} 0 ${large} 1 ${x1} ${y1}`;
+    };
+    return { c, r, pt, arc };
   }, [size]);
 
   const lo = bipolar ? Math.min(v, 0.5) : 0;
   const hi = bipolar ? Math.max(v, 0.5) : v;
-  const half = 0.5 / (ticks.length - 1);   // a tick is lit when its centre is inside [lo, hi]
+  const [tx, ty] = geo.pt(v);
 
   return (
     <div className={`knob knob--${size}${dragging ? ' is-dragging' : ''}`}>
       <div className="knob-dial" style={{ width: size, height: size }} {...handlers}>
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges" aria-hidden="true">
-          {ticks.map((k, i) => (
-            <rect
-              key={i}
-              x={k.x}
-              y={k.y}
-              width={2}
-              height={2}
-              className={k.t >= lo - half && k.t <= hi + half ? 'on' : 'off'}
-            />
-          ))}
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+          <path className="ring" d={geo.arc(0, 1)} />
+          <path className="arc" d={geo.arc(lo, hi)} />
+          <line className="tick" x1={geo.c} y1={geo.c} x2={tx} y2={ty} />
         </svg>
-        <span className="knob-val">{format(v)}</span>
       </div>
+      <span className="knob-val">{format(v)}</span>
       <span className="knob-lbl">{icon}{label}</span>
     </div>
   );

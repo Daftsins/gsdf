@@ -1,0 +1,119 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Moss test</title>
+<link href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+@font-face{font-family:Mluvka;src:url(https://cdn.jsdelivr.net/gh/FungiType/Mluvka@main/export/Web%20variable/Mluvka-variable-web.woff2) format('woff2');font-weight:100 900}
+:root{--ink:#E8E4DA;--dim:#7a776f;--line:#34322e;--acc:#E8892B}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:var(--ink);font-family:Mluvka,sans-serif;padding:28px}
+.cap{font:400 10px 'Azeret Mono';color:var(--dim);margin:0 0 10px;letter-spacing:.04em;text-transform:uppercase}
+.n{font-family:'Azeret Mono'}
+.ed{width:1000px;border:1px solid var(--ink);margin-bottom:34px;font-size:var(--fs);display:grid;grid-template-columns:var(--lw) 1fr var(--rw);grid-template-rows:var(--bar) 1fr var(--cards) var(--foot)}
+.ed.roomy{--fs:12px;--row:24px;--bar:32px;--lw:190px;--rw:250px;--cards:150px;--foot:24px;--pad:10px;--vh:300px}
+.ed.dense{--fs:10.5px;--row:18px;--bar:24px;--lw:170px;--rw:230px;--cards:130px;--foot:18px;--pad:6px;--vh:300px}
+.top{grid-column:1/4;display:flex;align-items:center;gap:calc(var(--pad)*1.6);padding:0 var(--pad);border-bottom:1px solid var(--ink)}
+.top .mk{width:16px;height:14px;fill:var(--ink)}
+.top b{font-weight:700}
+.top .sp{flex:1}
+.top .play{border:1px solid var(--ink);padding:1px 10px;background:var(--acc);color:#000;border-color:var(--acc)}
+.dim{color:var(--dim)}
+.pane{border-right:1px solid var(--ink);overflow:hidden}
+.pane.r{border-right:0;border-left:1px solid var(--ink)}
+.ph{display:flex;justify-content:space-between;align-items:center;height:var(--row);padding:0 var(--pad);background:var(--ink);color:#000}
+.it{display:flex;align-items:center;gap:6px;height:var(--row);padding:0 var(--pad)}
+.it .k{margin-left:auto;color:var(--dim);font-family:'Azeret Mono';font-size:.85em}
+.it.sel{outline:1px solid var(--acc);outline-offset:-1px}
+.it.ind{padding-left:calc(var(--pad) + 14px)}
+.sq{width:7px;height:7px;border:1px solid var(--ink);flex:none}
+.sq.f{background:var(--ink)}
+.view{position:relative;overflow:hidden}
+.view svg{display:block;width:100%;height:100%}
+.vt{position:absolute;left:var(--pad);top:var(--pad);display:flex;gap:4px}
+.vt span{border:1px solid var(--ink);padding:1px 6px;background:#000}
+.vt span.on{background:var(--ink);color:#000;clip-path:polygon(0 0,100% 0,100% 60%,calc(100% - 5px) 100%,0 100%)}
+.vs{position:absolute;right:var(--pad);bottom:var(--pad);color:var(--dim)}
+.sec{display:flex;align-items:center;gap:6px;height:var(--row);padding:0 var(--pad)}
+.sec::after{content:"";flex:1;height:1px;background:var(--line)}
+.pr{display:flex;align-items:center;gap:6px;height:var(--row);padding:0 var(--pad)}
+.pr .l{width:74px;flex:none}
+.nb{border:1px solid var(--ink);padding:0 5px;flex:1;text-align:right;font-family:'Azeret Mono';font-size:.9em;line-height:calc(var(--row) - 8px)}
+.nb.x,.nb.y,.nb.z{display:flex;justify-content:space-between;min-width:0}.nb.x::before{content:"x";color:var(--dim)}.nb.y::before{content:"y";color:var(--dim)}.nb.z::before{content:"z";color:var(--dim)}
+.bar{flex:1;height:calc(var(--row) - 10px);border:1px solid var(--ink);position:relative}
+.bar b{position:absolute;top:0;bottom:0;left:0;background:var(--ink)}
+.bar.a b{background:var(--acc)}
+.pr .v{width:58px;text-align:right;font-family:'Azeret Mono';font-size:.9em}
+.cards{grid-column:1/4;border-top:1px solid var(--ink);position:relative}
+.cards .ph{position:absolute;left:0;right:0;top:0}
+.card{position:absolute;border:1px solid var(--ink);background:#000;width:150px}
+.card .t{background:var(--ink);color:#000;padding:1px 6px;display:flex;justify-content:space-between}
+.card.ev .t{background:var(--acc)}
+.card .b{padding:3px 6px;line-height:1.5}
+.card::after{content:"";position:absolute;left:-1px;bottom:-4px;width:6px;height:4px;background:var(--ink)}
+.cards svg{position:absolute;left:0;top:0;width:100%;height:100%}
+.foot{grid-column:1/4;border-top:1px solid var(--ink);display:flex;align-items:center;gap:10px;padding:0 var(--pad);color:var(--dim)}
+.foot b{color:var(--ink);font-weight:500}
+.foot .sp{flex:1}
+</style></head><body>
+
+<svg width="0" height="0" style="position:absolute"><symbol id="lump" viewBox="20 32 200 176"><path fill-rule="evenodd" d="M28,200 V128 A88,88 0 0 1 116,40 H170 A42,42 0 0 1 212,82 V200 Z M140,90 H180 V130 H140 Z"/></symbol></svg>
+
+<template id="ed">
+ <div class="top"><svg class="mk"><use href="#lump"/></svg><b>moss</b><span>file</span><span>edit</span><span>object</span><span>view</span><span>help</span><span class="sp"></span><span class="dim">underdwell › main</span><span class="play">▶ play</span><span class="dim">≡</span></div>
+ <div class="pane">
+  <div class="ph"><span>scene</span><span class="n">31</span></div>
+  <div class="it"><span class="sq f"></span>sun<span class="k">light</span></div>
+  <div class="it"><span class="sq"></span>ground<span class="k">terrain</span></div>
+  <div class="it"><span class="sq"></span>trees<span class="k">6</span></div>
+  <div class="it ind"><span class="sq"></span>oak</div>
+  <div class="it ind"><span class="sq"></span>birch</div>
+  <div class="it sel"><span class="sq f" style="background:var(--acc);border-color:var(--acc)"></span>wanderer<span class="k">creature</span></div>
+  <div class="it"><span class="sq"></span>rock</div>
+  <div class="it"><span class="sq"></span>main camera</div>
+  <div class="it"><span class="sq"></span>director<span class="k">script</span></div>
+ </div>
+ <div class="view">
+  <svg viewBox="0 0 580 300" preserveAspectRatio="xMidYMid slice"><g stroke="#34322e" fill="none">
+   <path d="M0 210 L580 210 M-200 300 L290 180 L780 300 M-60 300 L290 180 L640 300 M80 300 L290 180 L500 300 M220 300 L290 180 L360 300 M0 240 L580 240 M0 275 L580 275"/></g>
+   <g stroke="#E8E4DA" fill="#000"><path d="M110 210 L110 150 L170 130 L230 150 L230 210Z"/><path d="M110 150 L170 170 L230 150 M170 170 L170 222"/>
+   <path d="M380 212 C380 160 420 120 450 120 C480 120 500 160 500 212Z"/></g>
+   <g stroke="#E8892B" fill="none"><rect x="300" y="110" width="70" height="104"/><path d="M335 214 L335 170 M335 170 L365 170 M335 170 L335 140"/></g>
+   <rect x="300" y="98" width="62" height="12" fill="#E8892B"/><text x="304" y="107" font-family="Azeret Mono" font-size="9" fill="#000">wanderer</text>
+   <g fill="#E8E4DA"><circle cx="335" cy="150" r="10" fill="#000" stroke="#E8E4DA"/><path d="M322 214 L328 165 L342 165 L348 214Z" fill="#000" stroke="#E8E4DA"/></g>
+  </svg>
+  <div class="vt"><span class="on">lit</span><span>wire</span><span>grid 1 m</span></div>
+  <div class="vs n">60 fps</div>
+ </div>
+ <div class="pane r">
+  <div class="ph"><span>wanderer</span><span class="n">creature</span></div>
+  <div class="sec">place</div>
+  <div class="pr"><span class="l">position</span><span class="nb x">12.4</span><span class="nb y">0.0</span><span class="nb z">-3.8</span></div>
+  <div class="pr"><span class="l">turn</span><span class="nb">135°</span></div>
+  <div class="sec">creature</div>
+  <div class="pr"><span class="l">walk speed</span><span class="bar a"><b style="width:42%"></b></span><span class="v">2.1 m/s</span></div>
+  <div class="pr"><span class="l">turn speed</span><span class="bar"><b style="width:50%"></b></span><span class="v">180 °/s</span></div>
+  <div class="pr"><span class="l">weight</span><span class="bar"><b style="width:30%"></b></span><span class="v">80 kg</span></div>
+  <div class="sec">wander.tell</div>
+  <div class="pr"><span class="l">range</span><span class="nb">6.0 m</span></div>
+  <div class="pr"><span class="l">pause</span><span class="nb">1.5 s</span></div>
+ </div>
+ <div class="cards">
+  <div class="ph"><span>wander.tell · cards</span><span class="n">4</span></div>
+  <svg><g stroke="#E8E4DA" fill="none"><path d="M174 72 C 210 72, 215 60, 250 60"/><path d="M400 60 C 435 60, 440 92, 470 92"/><path d="M620 92 C 660 92, 665 72, 700 72"/></g></svg>
+  <div class="card ev" style="left:24px;top:46px"><div class="t"><span>when</span><span class="n">event</span></div><div class="b">the scene starts</div></div>
+  <div class="card" style="left:250px;top:40px"><div class="t"><span>walk to</span><span class="n">do</span></div><div class="b">a random spot <span class="n dim">6 m</span></div></div>
+  <div class="card" style="left:470px;top:70px"><div class="t"><span>wait</span><span class="n">do</span></div><div class="b"><span class="n">1.5 s</span>, then repeat</div></div>
+  <div class="card" style="left:700px;top:50px"><div class="t"><span>play sound</span><span class="n">do</span></div><div class="b">step.wav <span class="n dim">-12 dB</span></div></div>
+ </div>
+ <div class="foot"><b>walk speed</b> how fast the wanderer moves, in metres per second (2 m/s ≈ a brisk walk)<span class="sp"></span><span class="n">moss 2.2</span></div>
+</template>
+
+<div class="cap">1 · Fully the same system (plugin scale: 12 px, 24 px rows)</div>
+<div class="ed roomy"></div>
+<div class="cap">2 · Same tokens, denser tool variant (10.5 px, 18 px rows)</div>
+<div class="ed dense"></div>
+
+<script>
+const t=document.getElementById('ed');
+document.querySelectorAll('.ed').forEach(e=>e.appendChild(t.content.cloneNode(true)));
+</script>
+</body></html>

@@ -1,67 +1,72 @@
 # Plugin UI checklist — GSDF Style Guide by Daftsins
 
-Run this against your OWN screenshots (design size, device scale 2 — one plain, one with a hint showing) and the source, before showing the user. Every line is pass/fail. Any fail: fix, re-shoot, re-run. Report the result as `checklist: N/N pass` and name anything you deliberately waived and why.
+Run this against your OWN screenshots (design size, device scale 2 — one plain, one with a hint
+showing) and the source, before showing the user. Every line is pass/fail. Any fail: fix,
+re-shoot, re-run. Report the result as `checklist: N/N pass` and name anything you deliberately
+waived and why.
 
 ## A. Source checks (run the commands)
 
 From `ui/src/`:
 
 - [ ] **No raw colour outside tokens.** `grep -rnE '#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(' --include='*.css' . | grep -v 'index.css:'` prints nothing.
-- [ ] **No raw colour in TSX styles.** `grep -rnE "(color|background|fill|stroke)[\"']?\s*[:=]\s*[\"']#" --include='*.tsx' .` prints nothing (canvas luminance greys inside `signature-core.ts` are the one exception).
-- [ ] **Exactly one accent.** `grep -n 'color-accent' index.css` shows one definition; no other saturated hex in `index.css`.
-- [ ] **No opacity on text.** `grep -rn 'opacity' --include='*.css' .` hits only non-text fills (an activity cell, an indicator fade), never a label/value or its ancestor.
-- [ ] **No grain or texture.** `grep -rniE 'grain|noise|speck|feTurbulence' --include='*.css' --include='*.tsx' --include='*.ts' . ../index.html` hits nothing but a signature piece's own boil.
-- [ ] **No rounded corners / shadows / gradients / blur.** `grep -rnE 'border-radius:\s*[1-9]|box-shadow:\s*[^n]|gradient\(|blur\(' --include='*.css' .` hits only `inset 0 0 0 1px` focus marks.
-- [ ] **Type scale only.** `grep -rnE 'font-size:\s*[0-9]' --include='*.css' .` prints nothing.
-- [ ] **Fonts bundled.** `ls assets/fonts/` lists the woff2 files and `OFL.txt`; no `http` in CSS.
+- [ ] **No raw colour in TSX.** `grep -rnE "(color|background|fill|stroke)[\"']?\s*[:=]\s*[\"']#" --include='*.tsx' .` prints nothing (the mark SVG uses `currentColor`).
+- [ ] **One product colour.** `grep -n 'color-product' index.css` shows one definition, and `node check-colour.mjs '<that hex>'` prints `ok`.
+- [ ] **No opacity on text.** `grep -rn 'opacity' --include='*.css' .` hits only non-text fills (an activity cell), never a label/value or its ancestor.
+- [ ] **No texture.** `grep -rniE 'grain|noise|speck|feTurbulence' --include='*.css' --include='*.tsx' --include='*.ts' .` hits nothing.
+- [ ] **No radii, shadows, gradients, blur, backdrop-filter.** `grep -rnE 'border-radius:\s*[1-9]|box-shadow|gradient\(|blur\(|backdrop-filter' --include='*.css' .` hits nothing except `border-radius: 50%` on patch-node circles.
+- [ ] **No transitions or animations in the chrome.** `grep -rnE 'transition|animation|@keyframes' --include='*.css' .` prints nothing.
+- [ ] **Type scale and faces only.** `grep -rnE 'font-size:\s*[0-9]' --include='*.css' .` prints nothing; `grep -rnE "font-family:\s*['\"]" --include='*.css' . | grep -v index.css` prints nothing.
+- [ ] **No uppercase styling.** `grep -rn 'text-transform' --include='*.css' .` prints nothing; JSX strings for labels are lowercase (`grep -rnE ">[A-Z]{3,}<|label=\"[A-Z]{3,}\"" --include='*.tsx' .` prints nothing except units/meaningful case).
+- [ ] **Fonts bundled.** `ls assets/fonts/` lists `Mluvka-variable.woff2`, `AzeretMono-variable.woff2` and `OFL.txt`; no `http` in CSS.
 - [ ] **index.css loads first** in `main.tsx`.
-- [ ] **Icons are ours.** No icon library import; no unicode arrows/symbols used as icons in JSX (`↻ ⚄ ✕ ▶ ▾ ★` etc.).
+- [ ] **Icons are ours.** No icon library import; no unicode arrows/symbols used as icons in JSX.
 - [ ] **No knobs unless asked.** `grep -rn "Knob" --include='*.tsx' . | grep -v 'components/Knob.tsx'` prints nothing — or the user asked for knobs by name (say where).
-- [ ] **Every control has a hint.** Each `BarSlider` has `hint=`, each `Segment` option / `List` item / `CellRow` cell / `Toggle` carries a `hint`, custom controls spread `useHint(...)`; a `HintSlot` (inside `Screen`, or `variant="line"`) exists exactly once.
-- [ ] **Stepped controls step.** Every parameter with discrete values (choice, int, levels) uses `steps` / `Pips` / `Segment`; one wheel notch moves one step (try it in C).
+- [ ] **Every control has a hint.** Each `BarSlider`/`NumberBox` has `hint=`, each `Segment` option / `List` item / `CellRow` cell / `Patch` node / `Toggle` carries a `hint`; custom controls spread `useHint(...)`; exactly one `Footer` (or `HintSlot`).
+- [ ] **One flex at most**, and the one the user chose: count `GlassLens`, `LineScope`, photo `<img>` in a `Window`.
+- [ ] **Glass is computed, not faked:** if there is glass, it is `GlassLens` (no CSS sheen anywhere).
 - [ ] **Canvas size matches native.** `CANVAS_W/H` = `--panel-w/h` = the editor's base size.
 
-## B. Screenshot checks (look at the PNGs)
+## B. Screenshot checks (look at the PNGs, next to `reference-mockup.png`)
 
-**Ground and ink**
-- [ ] Ground is flat black — no grain, dots or specks; no area is a grey panel fill (filled buttons, pips and the selected row are the only raised greys).
-- [ ] Labels dim, values and names bone; black on accent and bone fills. No white.
-- [ ] Accent only as grounds/marks (brand block, LOADED badge, pressed button/toggle, lit cell, selected row code, dragging fill) and as text only for the "now" names (selected row, Screen caption, hint title).
-- [ ] Chosen segment cells are bone ground with black text.
+**Ground, lines, colour**
+- [ ] Pure black ground; every box, rule and frame line is a crisp 1px bone line; the outer frame is drawn.
+- [ ] Bone for words and lines, dim only for hint sentences, units, secondary words.
+- [ ] The product colour appears only on: the hovered/dragged/selected thing, latched-on buttons, lit cells, live signal (wires, scope line, meter top), the one big readout, the one hero bar.
+- [ ] Chosen tabs / segments / pressed buttons are bone fills with black words and a slanted bottom-right corner.
+- [ ] No second hue anywhere except the reserved record red / sync green where they mean that.
 
-**Masthead**
-- [ ] The accent brand block touches the panel's top and left edges and fills the full masthead height — not an inset chip. Name in black mono.
-- [ ] PRESETS ▾ is the first item right after the brand block (or the slot is empty because the plugin has no presets).
-- [ ] Header buttons are outlined 1px-rule rectangles, equal height, spaced-out caps, gaps between them.
+**Frame**
+- [ ] Header: mark top-left, lowercase bold name, then nothing until the preset box ▾ and ≡ on the right. No codes, versions, mode buttons.
+- [ ] Footer: one hint line across the bottom.
+- [ ] Tabs (if any) are separate boxes under the header.
 
 **Type**
-- [ ] Body text is 12px Space Mono, calm and readable; nothing below 9px except the version.
-- [ ] UPPERCASE everywhere except the version and meaningful case (chord names, numerals, units).
-- [ ] No text clipped, overlapping or ellipsised except a long preset/list name.
+- [ ] Words are Mluvka, lowercase; numbers and units are Azeret with a space before the unit.
+- [ ] Nothing below 9px; nothing clipped, overlapping or ellipsised except long names.
 
-**Layout and window**
-- [ ] The window is the smallest that fits without crowding (or an existing plugin's own size) and scale 1 at the design size.
-- [ ] Columns split by single 1px hairlines; each starts with a 28px section head; no boxes nested in boxes (the Screen is the one frame).
-- [ ] Rows breathe like alive:medium (24–28px controls, 12px between key/value rows); no zone has a large dead region (> ~25%) and nothing is cramped.
+**Layout**
+- [ ] One column of sections, each `label ─────`, content inset 10px; nothing crowded, no dead area > ~25%.
+- [ ] The window is the smallest that fits (or an existing plugin's own size).
 
 **Controls**
-- [ ] Continuous parameters are bar sliders: dim label column, 10px bar, bone fill, value right; bipolar ones fill from a centre hairline.
-- [ ] No dotted tick-ring knobs (unless asked for).
-- [ ] Step meters are flat pips; cell rows show codes, with disabled ones struck through.
-- [ ] Icons on buttons, toggles, tabs, utilities — not in front of slider labels or key/value keys; crisp 10/20px pixel glyphs.
+- [ ] Amounts are outlined bars with a bone fill and an Azeret value; exact values are number boxes.
+- [ ] A signal path, if the plugin has one worth showing, is a Patch with curved wires and outlet tabs.
+- [ ] Pictures sit in Windows with bone title strips.
 
 **Hints** (the hint screenshot)
-- [ ] Hovering a control shows `TITLE · VALUE` in the accent and one sentence in bone, over the Screen's bottom edge (or in the status line); the sentence says what it does to the sound.
-- [ ] Hovering an option (segment cell / list row) describes that option; a list row may preview.
+- [ ] The footer shows `name · value  sentence` for the hovered control; the sentence says what it does to the sound.
 
-**Signature piece** (only if the user asked for one)
-- [ ] It exists because the user chose it; 4 flat inks, pixelated, boiling; it reacts to audio.
+**Flex** (only if the user chose one)
+- [ ] Glass: a capsule that visibly bends the picture at its rim, clear in the middle, colour fringe only at the rim, a bright edge top-left. Or photo window / line visualizer as specified.
 
 ## C. Behaviour spot-checks (in the running UI)
 
-- [ ] Drag a bar: press jumps, Shift fine, double-click resets, value updates live, fill turns accent, the hint stays up with the value.
-- [ ] Wheel over a stepped control: one notch = one step; a trackpad swipe moves a few steps, not all of them.
+- [ ] Hover anything: its own lines and words switch to the product colour **instantly**; nothing fades, slides or outlines.
+- [ ] Drag a bar: press jumps, Shift fine, double-click resets, value updates live, the hint stays up with the value.
+- [ ] Drag a number box up/down; wheel over a stepped control: one notch = one step.
 - [ ] Automate a parameter from the host (or mock bridge): the control follows.
-- [ ] Resize the editor: the panel scales as one piece, text stays sharp, nothing reflows.
-- [ ] Open the editor: no white (or texture) flash before the page paints.
-- [ ] Hide the editor: meters, activity and the signature piece stop drawing.
+- [ ] Play audio: wires brighten, scope and meter move — nothing else moves.
+- [ ] Drag the glass lens (if any): it refracts what is under it and keeps up.
+- [ ] Resize the editor: the panel scales as one piece, text stays sharp.
+- [ ] Open the editor: no white flash. Hide it: meters, wires, scope and lens stop drawing.

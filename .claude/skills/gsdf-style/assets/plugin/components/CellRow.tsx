@@ -1,14 +1,14 @@
-// CellRow.tsx — GSDF Style Guide by Daftsins (alive:medium's feature strip under the deck).
+// CellRow.tsx — GSDF Style Guide by Daftsins.
 // A row of N equal cells, each with a 3-letter code under it — the "what is running"
 // strip. Every cell announces itself in the hint slot (its full name + what it does).
 //
 //   ▬▬▬ ▬▬▬ ▬▬▬ ▬▬▬ ▬▬▬
 //   DRF ERS IRN FTG LSS
 //
-//   on      --ink-raised cell, dim code; `level` 0..1 brightens a bone fill inside it
+//   on      bone 1px cell, dim code; `level` 0..1 brightens a bone fill inside it
 //           (live activity — a feature working harder glows brighter)
-//   lit     accent cell, bone code: selected / the one that is "now"
-//   off     --ink-hair cell, code struck through in --ink-rule (disabled, bypassed,
+//   lit     product-colour cell, bone code: selected / the one that is live
+//   off     --ink-rule cell, code struck through in --ink-rule (disabled, bypassed,
 //           not available in this mode — the hint says why)
 //   hover   code turns bone
 // Give onSelect to make cells clickable (toggle a feature, pick a slot).
@@ -17,7 +17,7 @@ import type { Hint } from './hint-core';
 import './CellRow.css';
 
 export interface Cell {
-  code: string;                 // 2-4 letters, UPPERCASE
+  code: string;                 // 2-4 letters, lowercase (Azeret)
   state?: 'on' | 'lit' | 'off';
   level?: number;               // 0..1 live activity (on cells only)
   hint?: Hint;

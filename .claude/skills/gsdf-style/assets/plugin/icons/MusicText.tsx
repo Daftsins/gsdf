@@ -1,5 +1,5 @@
 // MusicText.tsx — chord names, numerals and key letters with real accidentals.
-// Neither guide face (Silkscreen, Space Mono) has ♭ ♮ ♯, and a missing glyph falls back
+// Neither guide face (Mluvka, Azeret Mono) is guaranteed to have ♭ ♮ ♯, and a missing glyph falls back
 // to a system font. So each accidental is drawn as a 1-bit pixel glyph in the icon style
 // (one cell = `cell` CSS px, fill currentColor) and everything else stays text.
 // Case is kept as given: in a chord name m/M and in a numeral i/I carry meaning.

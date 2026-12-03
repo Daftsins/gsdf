@@ -55,7 +55,7 @@ echo "== the style guide ships whole =="
 G=".claude/skills/gsdf-style"
 for f in SKILL.md plugin.md app.md checklist-plugin.md checklist-app.md \
          assets/plugin/tokens.css assets/plugin/reference-mockup.png assets/plugin/fonts/OFL.txt \
-         assets/plugin/components/SignaturePiece.tsx \
+         assets/plugin/components/GlassLens.tsx assets/plugin/components/glass-core.ts assets/check-colour.mjs \
          assets/app/tokens.css assets/app/glass.css assets/app/reference-mockup.png assets/app/fonts/OFL.txt; do
   [ -s "$G/$f" ] && ok "gsdf-style has $f" || bad "gsdf-style has $f" "missing or empty"
 done
@@ -65,7 +65,7 @@ has "install.sh only replaces GSD's status line, never a custom one" "$(cat inst
 has "install.sh copies the style skill" "$(cat install.sh)" "gsdf-templates gsdf-style"
 is "no private paths in the style guide" "$(grep -rl '/Users/' $G | wc -l | tr -d ' ')" "0"
 has "planner points UI work at the style skill" "$(cat $A/gsdf-planner.md)" "gsdf-style"
-has "discuss always asks about a signature piece" "$(cat $C/discuss.md)" "Signature piece"
+has "discuss always asks about a flex piece" "$(cat $C/discuss.md)" "Flex piece"
 
 echo "== orchestrators go through the CLI, never straight to the files =="
 for f in $C/*.md; do

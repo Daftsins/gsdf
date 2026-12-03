@@ -1,4 +1,4 @@
-// KeyValue.tsx — GSDF Style Guide by Daftsins (alive:medium's inspector rows).
+// KeyValue.tsx — GSDF Style Guide by Daftsins.
 // A two-column grid of facts: key dim on the left, value bone on the right.
 //
 //   TYPE      I FERRIC

@@ -1,0 +1,26 @@
+/* Window.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
+.win {
+  margin: 0 var(--space-3);
+  border: var(--hair) solid var(--ink-text);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.win-strip {
+  flex: none;
+  height: var(--strip-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  background: var(--ink-text);
+  color: var(--ink-on-bone);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.win-strip .num { color: var(--ink-on-bone); }
+.win-body { position: relative; flex: none; min-height: 0; overflow: hidden; background: var(--color-bg); }
+.win-body > canvas, .win-body > svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.win-body > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.win.fill .win-body { flex: 1; }   /* a window that takes the free height of the body */

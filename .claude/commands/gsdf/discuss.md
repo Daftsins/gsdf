@@ -38,11 +38,11 @@ everyday words — "how loud can it go?", not "gain range in dB". Values still g
 
 **A `ui` phase always gets these two,** unless PROJECT.md already settles them:
 - *Look* — the `gsdf-style` guide is the default (`gsdf cfg ui_style`); ask only for this
-  project's accent colour, offering 3–4 from the guide's list.
-- *Signature piece* — "Should the UI have a signature piece?" A picture that reacts to the
-  sound, a visualizer, an animated shape — in the guide's grunge treatment (posterized,
-  pixelated, a slight wobble) so it fits the rest. Offer 2–3 ideas that suit *this* project,
-  plus "none".
+  project's product colour (any hue that passes the guide's `check-colour.mjs`; offer 3–4 that
+  suit the product).
+- *Flex piece* — "Which flex should this UI have?" Liquid glass over a picture, a photo window,
+  or a line visualizer — one at most, drawn by the guide's components so it fits the rest. Offer
+  the 2–3 that suit *this* project, plus "none".
 
 **3. One `AskUserQuestion` per gray area**, 2–4 concrete options each. Concrete means values:
 "-60..+12 dB, default 0" and "0..100%, default 25", not "wider range" and "narrower range".
