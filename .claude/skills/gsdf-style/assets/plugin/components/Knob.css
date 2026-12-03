@@ -1,47 +1,12 @@
-/* Knob.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
-.knob {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.knob-dial {
-  position: relative;
-  flex: none;
-  cursor: ns-resize;
-  touch-action: none;
-}
-.knob-dial svg { display: block; }
-.knob-dial rect.off { fill: var(--ink-hair); }
-.knob-dial rect.on  { fill: var(--ink-text); }
-.knob-dial:hover rect.off { fill: var(--ink-rule); }
-.knob.is-dragging rect.on { fill: var(--ink-live); }
-
-.knob-val {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-display);
-  font-size: var(--text-xs);
-  color: var(--ink-text);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  pointer-events: none;
-  white-space: nowrap;
-}
-.knob--26 .knob-val { font-size: var(--text-nano); }
-.knob--44 .knob-val { font-size: var(--text-sm); }
-
-.knob-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--ink-dim);
-  font-size: var(--text-md);
-  letter-spacing: var(--track-body);
-  white-space: nowrap;
-}
-.knob:hover .knob-lbl, .knob.is-dragging .knob-lbl { color: var(--ink-text); }
+/* Knob.css — GSDF Style Guide by Daftsins. Roles only, no hex. OPT-IN ONLY.
+   A hairline dial: a 1px bone circle, a bone value arc, a tick to the value. No fill, no 3D.
+   hover / drag = product colour. */
+.knob { display: inline-flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; }
+.knob-dial { position: relative; flex: none; cursor: ns-resize; touch-action: none; }
+.knob-dial svg { display: block; overflow: visible; }
+.knob-dial .ring { fill: none; stroke: var(--ink-line); stroke-width: 1; }
+.knob-dial .arc, .knob-dial .tick { fill: none; stroke: var(--ink-text); stroke-width: 1; }
+.knob:hover .arc, .knob:hover .tick, .knob.is-dragging .arc, .knob.is-dragging .tick { stroke: var(--ink-live); }
+.knob-val { font-family: var(--font-num); font-size: var(--text-sm); color: var(--ink-text); white-space: nowrap; }
+.knob-lbl { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink-text); font-size: var(--text-md); white-space: nowrap; }
+.knob:hover .knob-lbl, .knob.is-dragging .knob-lbl, .knob:hover .knob-val, .knob.is-dragging .knob-val { color: var(--ink-live); }

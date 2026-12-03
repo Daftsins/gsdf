@@ -1,133 +1,121 @@
-/*
- * GSDF Style Guide by Daftsins — APP tokens (the transparent glass look).
- * Copy this file verbatim. Components reference ONLY these custom properties:
- * no raw hex / rgba in component CSS. Dark only — the glass is always dark.
- * Change --accent (and its three companions) to re-brand; change nothing else.
- */
+/* tokens.css — GSDF Style Guide by Daftsins · app / tool half (Electron, desktop, web tools, Moss).
+   The SAME colours, fonts and rules as the plugin half, at TOOL DENSITY: smaller type, 18px rows,
+   because an editor holds far more than a plugin. Copy to src/index.css; import it first.
+   The controls are the plugin components (assets/plugin/components) — one set, two densities.
+   This file is the ONLY place a hex value may appear. Component CSS binds to the
+   roles below, never to a primitive, never to a raw hex.
+
+   The look in one line: a Max-style patch sheet — bone 1px lines on pure black,
+   lowercase Mluvka words, Azeret Mono numbers, one colour per product.
+
+   Fonts: copy assets/plugin/fonts/* to ui/src/assets/fonts/ (both SIL OFL 1.1,
+   bundled — a plugin runs offline in a DAW, so no CDN, ever). Both are Czech:
+   Mluvka by Fungi Type (Jiří Krblich), Azeret Mono by Displaay (Martin Vácha). */
+
+@font-face {
+  font-family: 'Mluvka';
+  src: url('./assets/fonts/Mluvka-variable.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: block;   /* never flash a fallback face */
+}
+@font-face {
+  font-family: 'Azeret Mono';
+  src: url('./assets/fonts/AzeretMono-variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
 :root {
   color-scheme: dark;
 
-  /* ---- ink (text) ---- */
-  --ink: #F2F4F8;         /* primary text, active icons */
-  --ink-2: #C5CAD6;       /* secondary text, resting icons, readouts */
-  --muted: #8C93A3;       /* labels, hints, placeholders */
-  --faint: #5E6474;       /* section labels, disabled, tertiary meta */
+  /* ── primitives ──
+     Black and bone always lead. THE PRODUCT COLOUR is the one line a new product
+     changes: any hue that passes `node assets/check-colour.mjs <hex>` (contrast on
+     black, not a grey, not too close to bone or the reserved colours). */
+  --color-bg:      #000000;   /* pure black ground, flat, no texture */
+  --color-bone:    #E8E4DA;   /* the light ink: lines, type, fills */
+  --color-product: #E8892B;   /* ONE per product (Moss orange here; tape demo #E8A33B; acme #DA4E2F) */
 
-  /* ---- accent (one hue; re-brand here) ---- */
-  --accent: #29ADFF;
-  --accent-hi: #6CC6FF;                  /* accent hover */
-  --accent-ink: #04121D;                 /* text ON an accent fill */
-  --accent-soft: rgba(41, 173, 255, .15); /* "on" wash: pressed icon buttons, icon tiles */
-  --accent-line: rgba(41, 173, 255, .45); /* selected-tab border, sash */
-  --accent-focus: rgba(41, 173, 255, .6); /* focused field border */
-  --accent-drop: rgba(41, 173, 255, .07); /* drop-target wash */
+  /* reserved signal colours — shared by every product, never a product colour */
+  --color-rec:  #FF453A;      /* record, clip, destructive */
+  --color-sync: #5BD68C;      /* synced, locked, ok */
 
-  /* ---- status ---- */
-  --rec: #FF004D;   /* destructive / record */
-  --ok: #00E436;    /* success / meters */
-  --warn: #FFA300;
+  /* ── the bone ladder, pre-composited on black (bone x 1 / .60 / .40 / .24 / .13).
+       Solid colours, not alpha: the contrast declared is the contrast rendered.
+       Never put `opacity` on text. ── */
+  --ink-text:  #E8E4DA;   /* 1.00  words, values, every structural 1px line      16.5:1 */
+  --ink-dim:   #8B8983;   /* 0.60  hints, units, secondary words, wire labels     6.0:1 */
+  --ink-rule:  #5D5B57;   /* 0.40  disabled words and lines only — never readable text */
+  --ink-line:  #383734;   /* 0.24  section rules, scope grids, unlit meter cells */
+  --ink-hair:  #1E1D1C;   /* 0.13  the faint wash under a held control, if any */
 
-  /* ---- glass surfaces (see glass.css for the recipes) ---- */
-  --wash: rgba(13, 15, 22, .04);        /* page root over OS vibrancy */
-  --glass: rgba(16, 18, 26, .035);      /* docked panes: nearly clear */
-  --glass-deep: rgba(10, 11, 16, .07);  /* one bottom strip a shade darker (timeline / log / console) */
-  --glass-2: rgba(28, 31, 42, .56);     /* raised: tooltips, wells, floating chrome */
-  --glass-3: rgba(36, 39, 52, .74);     /* raised and busy */
-  --glass-float: rgba(26, 28, 38, .9);  /* floating utility window */
-  --glass-popover: rgba(14, 16, 22, .9);/* menus, pickers, popovers: near-opaque */
-  --glass-web: rgba(16, 18, 26, .56);   /* web fallback window sheet (no OS vibrancy) */
-  --scrim: rgba(5, 6, 10, .35);         /* behind a dialog */
-  --notice: rgba(20, 20, 24, .86);      /* toast */
-  --drag: rgba(50, 54, 70, .9);         /* a card while dragged */
+  /* ── roles ── */
+  --ink-live:     var(--color-product);  /* hover, selected, dragging, "on", live signal */
+  --ink-on-live:  #000000;               /* text sitting on a product-colour fill */
+  --ink-on-bone:  #000000;               /* text sitting on a bone fill (active tab, window strip) */
+  /* An alias resolves where it is declared: if --color-product is overridden on a
+     descendant, re-declare --ink-live there too. */
 
-  --blur-panel: blur(28px) saturate(170%);
-  --blur-raised: blur(30px) saturate(180%);
-  --blur-popover: blur(48px) saturate(180%);
-  --blur-web: blur(46px) saturate(185%);
+  /* ── type: two Czech faces, both lowercase-first ──
+     words (labels, names, sections, hints) = Mluvka
+     numbers, units, codes, readouts       = Azeret Mono */
+  --font-word: 'Mluvka', ui-sans-serif, system-ui, sans-serif;
+  --font-num:  'Azeret Mono', ui-monospace, monospace;
 
-  /* ---- lines ---- */
-  --hair: rgba(255, 255, 255, .10);   /* every separator and resting border */
-  --hair-2: rgba(255, 255, 255, .16); /* hover border, raised-surface border */
-  --rim: rgba(255, 255, 255, .28);    /* 1px inner top highlight on glass */
-  --rim-soft: rgba(255, 255, 255, .07);  /* inner top highlight on cards */
-  --rim-low: rgba(255, 255, 255, .04);   /* inner bottom highlight on raised glass */
-  --rim-thumb: rgba(255, 255, 255, .14); /* inner top highlight on a selected segment */
-  --rim-accent: rgba(255, 255, 255, .35);/* inner top highlight on the accent button */
+  --text-xs:   9px;    /* tiny codes, kind tags in lists */
+  --text-sm:   9.5px;  /* values and units (Azeret) */
+  --text-md:   10.5px; /* THE tool size: labels, menus, rows, panes (Mluvka) */
+  --text-name: 11.5px; /* the product name in the menu bar, weight 700 */
+  --text-lg:   16px;   /* a secondary readout */
+  --text-xl:   26px;   /* one big readout per view, at most (Azeret 300) */
 
-  /* ---- white fills over glass (the only way to "fill" something) ---- */
-  --fill-0: rgba(255, 255, 255, .04);  /* field / mini-button rest */
-  --fill-1: rgba(255, 255, 255, .045); /* card, tile rest */
-  --fill-2: rgba(255, 255, 255, .06);  /* pill rest, quiet hover */
-  --fill-3: rgba(255, 255, 255, .08);  /* icon-button hover, tile hover */
-  --fill-4: rgba(255, 255, 255, .12);  /* pill hover, selected segment, switch off, slider track */
-  --well: rgba(0, 0, 0, .25);          /* sunken: search, number boxes, segment track */
-  --well-2: rgba(0, 0, 0, .35);        /* sunken + focused */
-  --knob: #FFFFFF;
-  --on-light: #111114;                 /* glyph on the white play/primary-white button */
+  --weight-word: 450;  /* Mluvka body */
+  --weight-name: 700;  /* product name, hint title */
+  --weight-num:  400;  /* Azeret values */
+  --weight-big:  300;  /* Azeret big readout */
+  --track-word:  0;    /* Mluvka: no extra tracking */
+  --track-num:   0.02em;
 
-  /* ---- shadows ---- */
-  --shadow-float: 0 18px 50px rgba(0, 0, 0, .45);
-  --shadow-window: 0 40px 120px rgba(0, 0, 0, .55);
-  --shadow-knob: 0 1px 4px rgba(0, 0, 0, .5);
-  --shadow-chip: 0 2px 8px rgba(0, 0, 0, .4);
+  /* ── spacing: a 2px grid ── */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 6px;      /* pane inner padding (tool density) */
+  --space-4: 14px;
+  --space-5: 20px;
 
-  /* ---- solid stage (media/canvas surround only — the one opaque area) ---- */
-  --stage: #000000;
-  --stage-bar: #1A1B1F;
+  /* ── shape: square corners, 1px lines, no shadows, no gradients ──
+     The ONE exception is the liquid-glass flex (GlassLens.tsx): a capsule. */
+  --radius: 0px;
+  --hair: 1px;
+  --tab-cut: 6px;      /* the slanted corner on an active tab / pressed segment (bottom-right) */
 
-  /* ---- type ---- */
-  --sans: "Geist", -apple-system, system-ui, sans-serif;
-  --mono: "Geist Mono", ui-monospace, Menlo, monospace;
-  --pix: "Silkscreen", "Geist Mono", monospace; /* section labels only */
-  --t-micro: 9px;     /* pix section labels */
-  --t-xs: 10.5px;     /* hints, sub-lines, kbd */
-  --t-sm: 11px;       /* secondary, tooltips, sub-tabs, mono readouts */
-  --t-label: 11.5px;  /* control-row labels */
-  --t-base: 12px;     /* body, buttons, menus, card titles */
-  --t-list: 12.5px;   /* list rows, search, settings tabs */
-  --t-title: 13px;    /* window/panel title, selected-object name */
-  --t-dialog: 17px;   /* dialog title — the largest text in the app */
+  /* ── the window: a resizable app, panes split by 1px bone lines ── */
+  --row-head:   28px;  /* the menu bar: mark · name · menus ········ context · play · ≡ (traffic lights fit) */
+  --row-hint:   18px;  /* the status bar = the hint line */
+  --row-sec:    18px;  /* a section label + its rule */
+  --row-ctl:    18px;  /* tree rows, inspector rows, list rows */
+  --ctl-h:      16px;  /* buttons, segments, tabs, number boxes */
+  --bar-h:      9px;
+  --node-h:     16px;
+  --port:       6px;
+  --strip-h:    18px;  /* a pane's / window's bone title strip */
+  --icon:       10px;
+  --pane-left:  200px;
+  --pane-right: 240px;
+  --pane-low:   150px;
 
-  /* ---- radii (only these) ---- */
-  --r-1: 6px;   /* icon tiles, number boxes, small icon buttons */
-  --r-2: 7px;   /* icon buttons, menu items, mini buttons, tooltips */
-  --r-3: 9px;   /* pills, segmented track, search, tiles, settings tabs */
-  --r-4: 12px;  /* cards, menus, toasts, list wells */
-  --r-5: 16px;  /* floating windows, web window sheet */
-  --r-6: 18px;  /* dialogs */
-  --r-pill: 999px;
-
-  /* ---- spacing / sizes ---- */
-  --s-1: 2px; --s-2: 4px; --s-3: 6px; --s-4: 8px; --s-5: 10px; --s-6: 12px; --s-7: 14px; --s-8: 22px;
-  --h-title: 46px;    /* title bar */
-  --h-head: 58px;     /* panel header with an object */
-  --h-bar: 40px;      /* toolbars, transport, status */
-  --h-ctl: 28px;      /* buttons, icon buttons */
-  --h-field: 30px;    /* search / text field */
-  --h-row: 25px;      /* list row */
-  --h-mini: 24px;     /* mini buttons */
-  --h-seg: 22px;      /* segmented items, number boxes, sub-tabs */
-
-  /* ---- motion: three durations, one curve ---- */
-  --motion-press: 100ms;
-  --motion-std: 170ms;
-  --motion-arrive: 240ms;
-  --motion-fade: 170ms;
-  --ease-out: cubic-bezier(.2, .8, .2, 1);
-
-  /* ---- web-fallback desk: what the glass blurs when no OS material exists ---- */
-  --desk:
-    radial-gradient(60% 70% at 12% 18%, #ff8a5b 0, transparent 60%),
-    radial-gradient(55% 60% at 88% 12%, #6a5cff 0, transparent 62%),
-    radial-gradient(70% 70% at 70% 95%, #00b3a4 0, transparent 60%),
-    radial-gradient(50% 50% at 25% 90%, #ffcf5a 0, transparent 60%),
-    linear-gradient(135deg, #2a1b4d, #0e3b4a);
-
-  /* ---- texture ---- */
-  --dots: radial-gradient(rgba(255, 255, 255, .075) 1px, transparent 1.3px) 0 0 / 6px 6px; /* empty states, drop zones */
+  /* ── motion: the chrome NEVER animates. Hover, press, tabs, menus: instant.
+       Only signal moves — wires, scopes, meters, the flex piece. ── */
+  --meter-hz: 30;      /* meters / scopes / wire brightness redraw rate */
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root { --motion-press: 0ms; --motion-std: 0ms; --motion-arrive: 0ms; --motion-fade: 170ms; }
-  *, *::before, *::after { transition-property: opacity !important; transition-duration: var(--motion-fade) !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--color-bg);   /* same as the native editor: nothing flashes on open */
 }

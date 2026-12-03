@@ -1,0 +1,57 @@
+/* Header.css — GSDF Style Guide by Daftsins (the quiet frame). Roles only, no hex. */
+.hd {
+  flex: none;
+  height: var(--row-head);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: var(--hair) solid var(--ink-text);
+  white-space: nowrap;
+  min-width: 0;
+}
+.hd-mark { flex: none; display: flex; color: var(--ink-text); }
+.hd-mark svg { width: 15px; height: 15px; fill: currentColor; }
+.hd-name { font-weight: var(--weight-name); font-size: var(--text-name); color: var(--ink-text); }
+
+.hd-preset {
+  height: var(--ctl-h);
+  min-width: 110px;
+  max-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border: var(--hair) solid var(--ink-text);
+  color: var(--ink-text);
+}
+.hd-preset:hover, .hd-preset[aria-expanded="true"] { border-color: var(--ink-live); color: var(--ink-live); }
+.hd-preset-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.hd-dirty { flex: none; width: 5px; height: 5px; background: var(--ink-live); }
+
+.hd-menu-wrap { position: relative; display: flex; align-items: center; }
+.hd-menu { width: var(--ctl-h); height: var(--ctl-h); display: flex; align-items: center; justify-content: center; color: var(--ink-text); }
+.hd-menu:hover, .hd-menu[aria-expanded="true"] { color: var(--ink-live); }
+.hd-menu-list {
+  position: absolute;
+  top: calc(var(--ctl-h) + var(--space-1));
+  right: 0;
+  min-width: 180px;
+  background: var(--color-bg);
+  border: var(--hair) solid var(--ink-text);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+}
+.hd-menu-top { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); border-bottom: var(--hair) solid var(--ink-line); }
+.hd-menu-item {
+  height: var(--ctl-h);
+  padding: 0 var(--space-3);
+  text-align: left;
+  color: var(--ink-text);
+  white-space: nowrap;
+}
+.hd-menu-item:hover { color: var(--ink-live); }
+.hd-menu-item--destructive { border-top: var(--hair) solid var(--ink-line); }
+.hd-menu-item--destructive:hover { color: var(--color-rec); }
+.hd-version { padding: var(--space-1) var(--space-3) var(--space-2); color: var(--ink-dim); border-top: var(--hair) solid var(--ink-line); }

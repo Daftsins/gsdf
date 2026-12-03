@@ -1,11 +1,11 @@
-// Modal.tsx — GSDF Style Guide by Daftsins (from alive:drums' sign-out modal).
-// SOLID black backdrop over the whole canvas (no veil, no alpha, no blur), a 280px
-// box with a 1px bone border, Silkscreen title, Space Mono sub-line, buttons in a row.
-// The confirming action is the ONLY accent in the modal. Escape = cancel.
+// Modal.tsx — GSDF Style Guide by Daftsins.
+// SOLID black backdrop over the whole canvas (no veil, no alpha, no blur). The dialog is
+// a Window: 1px bone box, bone title strip, a lowercase sentence, buttons in a row.
+// The confirming action is the ONLY filled (product-colour) button. Escape = cancel.
 import { useEffect, type ReactNode } from 'react';
 import './Modal.css';
 
-export default function Modal({ title, children, confirmLabel = 'OK', cancelLabel = 'CANCEL', onConfirm, onCancel }: {
+export default function Modal({ title, children, confirmLabel = 'ok', cancelLabel = 'cancel', onConfirm, onCancel }: {
   title: string;
   children?: ReactNode;      // the sub-line(s)
   confirmLabel?: string;

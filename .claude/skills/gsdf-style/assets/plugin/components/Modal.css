@@ -1,24 +1,9 @@
 /* Modal.css — GSDF Style Guide by Daftsins. Roles only, no hex.
-   Render the Modal INSIDE .app-canvas so it scales with the panel. */
-.modal-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  background: var(--color-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.modal-dialog {
-  width: 300px;
-  padding: var(--space-5);
-  border: var(--hair) solid var(--ink-text);
-  background: var(--color-bg);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.modal-message { font-family: var(--font-display); font-size: var(--text-md); color: var(--ink-text); letter-spacing: 0.06em; }
-.modal-sub { font-size: var(--text-sm); color: var(--ink-dim); text-transform: none; letter-spacing: var(--track-body); line-height: 1.4; }
-.modal-actions { display: flex; gap: var(--space-1); }
-.modal-actions .btn { flex: 1; height: var(--ctl-lg); }
+   Render INSIDE .app-canvas so it scales with the panel. Black over everything,
+   a 1px bone box; the confirming button is the only filled thing. */
+.modal-backdrop { position: absolute; inset: 0; z-index: 50; background: var(--color-bg); display: flex; align-items: center; justify-content: center; }
+.modal-dialog { width: 280px; border: var(--hair) solid var(--ink-text); background: var(--color-bg); display: flex; flex-direction: column; }
+.modal-message { height: var(--strip-h); display: flex; align-items: center; padding: 0 var(--space-2); background: var(--ink-text); color: var(--ink-on-bone); font-size: var(--text-sm); }
+.modal-sub { padding: var(--space-3); font-size: var(--text-md); color: var(--ink-text); line-height: 1.4; }
+.modal-actions { display: flex; gap: var(--space-1); padding: 0 var(--space-3) var(--space-3); }
+.modal-actions .btn { flex: 1; }

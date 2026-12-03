@@ -1,16 +1,16 @@
 // Meter.tsx — GSDF Style Guide by Daftsins.
 //
-// Meter: a segmented level meter on a Canvas2D. 3px segments, 1px gaps, 10px thick
-// (the BarSlider's height, so a meter and a slider line up in one column).
-//   unlit      --ink-hair
-//   lit        --ink-text
-//   peak hold  one --ink-live segment, holds 1s, then falls
-//   over 0 dB  the last segment latches --ink-live until clicked
+// Meter: a segmented level meter on a Canvas2D. 3px cells, 1px gaps, 10px thick
+// (a bar's height, so a meter and a bar line up in one column).
+//   unlit      --ink-line
+//   lit        --ink-text; the top 20 % of cells in the product colour (--ink-live)
+//   peak hold  one --ink-live cell, holds 1s, then falls
+//   over 0 dB  the last cell latches --color-rec until clicked (a reserved colour)
 // It polls getLevel() at --meter-hz (30) — never faster — and stops when hidden.
 // Canvases carry no text: the dB read-out is an HTML .val beside it.
 //
 // Readout: LABEL ········ VALUE — the label/value row of a details column.
-// BigReadout: one Silkscreen number per screen (text-xl), unit in .lbl after it.
+// BigReadout: one Azeret 300 number per screen (text-xl) in the product colour, dim unit after it.
 import { useEffect, useRef, type ReactNode } from 'react';
 import './Meter.css';
 
@@ -54,9 +54,10 @@ export function Meter({ getLevel, orientation = 'h', length = 120 }: {
       if (db > 0) over.current = true;
       ctx.clearRect(0, 0, W, H);
       for (let i = 0; i < segs; i++) {
-        let col = i < lit ? ink('--ink-text') : ink('--ink-hair');
+        const hot = i >= Math.floor(segs * 0.8);
+        let col = i < lit ? ink(hot ? '--ink-live' : '--ink-text') : ink('--ink-line');
         if (i === peak - 1 && peak > 0) col = ink('--ink-live');
-        if (i === segs - 1 && over.current) col = ink('--ink-live');
+        if (i === segs - 1 && over.current) col = ink('--color-rec');
         ctx.fillStyle = col;
         if (orientation === 'h') ctx.fillRect(i * 4, 0, 3, across);
         else ctx.fillRect(0, along - (i + 1) * 4 + 1, across, 3);
@@ -66,7 +67,7 @@ export function Meter({ getLevel, orientation = 'h', length = 120 }: {
     return () => window.clearInterval(id);
   }, [orientation, length]);
 
-  return <canvas ref={ref} className="meter" title="Click to clear the over" onClick={() => (over.current = false)} />;
+  return <canvas ref={ref} className="meter" title="click to clear the over" onClick={() => (over.current = false)} />;
 }
 
 export function Readout({ label, value, icon }: { label: string; value: string; icon?: ReactNode }) {
@@ -82,7 +83,7 @@ export function BigReadout({ value, unit }: { value: string; unit?: string }) {
   return (
     <div className="ro-big">
       <span className="ro-big-num">{value}</span>
-      {unit && <span className="lbl">{unit}</span>}
+      {unit && <span className="ro-big-unit">{unit}</span>}
     </div>
   );
 }

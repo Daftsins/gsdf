@@ -1,0 +1,5 @@
+/* GlassLens.css — GSDF Style Guide by Daftsins. Roles only, no hex.
+   The capsule shape, refraction and light are all drawn by glass-core.ts. CSS only places it.
+   No blur, no backdrop-filter, no box-shadow, no gradient: they fake glass; this computes it. */
+.glass { position: absolute; z-index: 2; cursor: grab; touch-action: none; }
+.glass:active { cursor: grabbing; }

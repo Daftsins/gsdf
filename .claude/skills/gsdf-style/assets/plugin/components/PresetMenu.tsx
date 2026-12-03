@@ -1,20 +1,20 @@
-// PresetMenu.tsx — GSDF Style Guide by Daftsins (the UI half of alive:drums' / alive:medium's
-// presets). It drops from the masthead's PRESETS ▾ button (always the first item after
+// PresetMenu.tsx — GSDF Style Guide by Daftsins (the UI half of a product's
+// presets). It drops from the header's preset box (Header.tsx, right side, before the menu
 // the brand block) and is bridge-agnostic: the plugin passes the list and the actions.
 //
 //   ┌ ◀ ▶  WARM BUS ▪ ─────────── ✕ ┐   prev / next, the current name, ▪ = edited since load
 //   │ FACTORY                        │
 //   │   INIT                         │
-//   │ ▌ WARM BUS                     │   current: raised ground, name in the accent
+//   │ ■ warm bus                     │   current: the row turns the product colour
 //   │ USER                           │
 //   │   MY VOCAL           [✎] [🗑]  │   rename / delete on user presets (hover row)
 //   ├────────────────────────────────┤
-//   │ [ name…               ][SAVE]  │   save as: a 28px field + one accent button
+//   │ [ name…               ][save]  │   save as: a field + one filled (product colour) button
 //   └────────────────────────────────┘
 //
-// Delete asks once inline (the row turns into "DELETE MY VOCAL?  [NO] [YES]"). Saving over
+// Delete asks once inline (the row turns into "delete my vocal?  [no] [yes]"). Saving over
 // an existing user preset asks the same way. Escape closes; a click outside closes.
-// Render it INSIDE .app-canvas (it positions under the masthead, top-left).
+// Render it INSIDE .app-canvas (it positions under the header, top-right).
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Icon from '../icons/Icon';
@@ -37,7 +37,7 @@ export interface PresetMenuProps {
   error?: string;               // the last action's failure, shown under the save row
 }
 
-const clean = (s: string) => s.replace(/[\\/:*?"<>|]/g, '').trim().toUpperCase().slice(0, 32);
+const clean = (s: string) => s.replace(/[\\/:*?"<>|]/g, '').trim().toLowerCase().slice(0, 32);
 
 function Row({ p, current, dirty, onLoad, onRename, onDelete }: {
   p: PresetEntry; current: boolean; dirty?: boolean;
@@ -47,15 +47,15 @@ function Row({ p, current, dirty, onLoad, onRename, onDelete }: {
   const [text, setText] = useState(p.name);
   const hintProps = useHint({
     title: p.name,
-    value: p.factory ? 'FACTORY' : 'USER',
+    value: p.factory ? 'factory' : 'user',
     text: current ? (dirty ? 'Loaded, and edited since. Click to reload it.' : 'The preset that is loaded now.') : 'Click to load it.',
   });
   if (mode === 'delete') {
     return (
       <div className="pm-row pm-row--ask">
-        <span className="pm-name">DELETE {p.name}?</span>
-        <button type="button" className="btn btn--sm" onClick={() => setMode('idle')}>NO</button>
-        <button type="button" className="btn btn--sm on" onClick={() => { setMode('idle'); onDelete?.(); }}>YES</button>
+        <span className="pm-name">delete {p.name}?</span>
+        <button type="button" className="btn" onClick={() => setMode('idle')}>no</button>
+        <button type="button" className="btn on" onClick={() => { setMode('idle'); onDelete?.(); }}>yes</button>
       </div>
     );
   }
@@ -70,7 +70,7 @@ function Row({ p, current, dirty, onLoad, onRename, onDelete }: {
       <form className="pm-row pm-row--ask" onSubmit={submit}>
         <input className="pm-field" value={text} autoFocus maxLength={32} spellCheck={false}
           onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setMode('idle'); } }} />
-        <button type="submit" className="btn btn--sm on">OK</button>
+        <button type="submit" className="btn on">ok</button>
       </form>
     );
   }
@@ -134,24 +134,24 @@ export default function PresetMenu({ presets, current, dirty, onLoad, onSave, on
   return (
     <div className="pm" ref={box} role="dialog" aria-label="Presets">
       <div className="pm-hd">
-        {onPrev && <button type="button" className="pm-act" title="Previous preset" onClick={onPrev}><Icon name="left" /></button>}
-        {onNext && <button type="button" className="pm-act" title="Next preset" onClick={onNext}><Icon name="right" /></button>}
-        <span className="pm-cur">{current || 'NO PRESET'}</span>
+        {onPrev && <button type="button" className="pm-act" title="previous preset" onClick={onPrev}><Icon name="left" /></button>}
+        {onNext && <button type="button" className="pm-act" title="next preset" onClick={onNext}><Icon name="right" /></button>}
+        <span className="pm-cur">{current || 'no preset'}</span>
         {dirty && current && <i className="pm-dirty" aria-label="edited" />}
         <span className="pm-gap" />
-        <button type="button" className="pm-act" title="Close" onClick={onClose}><Icon name="close" /></button>
+        <button type="button" className="pm-act" title="close" onClick={onClose}><Icon name="close" /></button>
       </div>
       <div className="pm-list">
-        {factory.length > 0 && <div className="pm-sec">FACTORY</div>}
+        {factory.length > 0 && <div className="pm-sec">factory</div>}
         {factory.map(row)}
-        <div className="pm-sec">USER</div>
-        {user.length > 0 ? user.map(row) : <div className="pm-empty">NOTHING SAVED YET</div>}
+        <div className="pm-sec">user</div>
+        {user.length > 0 ? user.map(row) : <div className="pm-empty">nothing saved yet</div>}
       </div>
       <form className="pm-save" onSubmit={save}>
-        <input className="pm-field" placeholder="SAVE AS…" value={name} maxLength={32} spellCheck={false}
+        <input className="pm-field" placeholder="save as…" value={name} maxLength={32} spellCheck={false}
           onChange={(e) => { setName(e.target.value); setConfirm(null); }} />
-        <button type="submit" className={`btn btn--sm${confirm ? ' on' : ''}`} disabled={!clean(name)}>
-          {confirm ? 'OVERWRITE' : 'SAVE'}
+        <button type="submit" className={`btn${confirm ? ' on' : ''}`} disabled={!clean(name)}>
+          {confirm ? 'overwrite' : 'save'}
         </button>
       </form>
       {error && <div className="pm-err" role="status">{error}</div>}

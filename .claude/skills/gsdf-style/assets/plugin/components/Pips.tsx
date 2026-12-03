@@ -1,12 +1,12 @@
-// Pips.tsx — GSDF Style Guide by Daftsins (alive:medium's WARMTH / MOTION / GRIT marks).
+// Pips.tsx — GSDF Style Guide by Daftsins.
 // A step meter: `count` flat blocks in a row, the first `value` lit.
 //
-//   ■ ■ ■ ■ □      lit = bone, unlit = --ink-raised, 14x10 blocks, 3px apart
+//   ■ ■ ■ ■ □      lit = bone fill, unlit = 1px bone outline, 12x9 boxes, 3px apart
 //
 // Read-only by default (a rating, a level). Give it onChange and it becomes a stepped
 // control: press a pip to set it, drag across, one wheel notch = one step,
 // double-click = defaultValue. `min` keeps the first pips always lit (a 5-level switch
-// whose lowest level is 1 lit pip). While pressed the lit pips turn accent.
+// whose lowest level is 1 lit pip). While pressed (or hovered) they turn the product colour.
 // Sit it in a KeyValue row or after a label: `LABEL  ■■■□□  L3`.
 import { useRef, useState } from 'react';
 import type { PointerEvent as RPointerEvent } from 'react';
@@ -25,7 +25,7 @@ export interface PipsProps {
   defaultValue?: number;
   label?: string;                // aria label (and hint title when hint given)
   hint?: Hint;
-  empty?: boolean;               // nothing loaded: all pips --ink-hair
+  empty?: boolean;               // nothing loaded: all pips --ink-rule outlines
 }
 
 export default function Pips({ value, count = 5, min = 0, onChange, onBegin, onEnd, defaultValue, label, hint, empty }: PipsProps) {

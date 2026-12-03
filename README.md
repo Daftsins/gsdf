@@ -205,13 +205,16 @@ JUCE's `COPY_PLUGIN_AFTER_BUILD` installs it — `gsdf rebuild` warns when that 
 
 UI work in a project that names no style follows the `gsdf-style` skill, installed with GSDF:
 
-- **Plugins** — Alive:Medium's refined black-and-bone instrument panel in Alive:Drums' colours
-  and masthead: bar sliders, pips, cell rows, a list, a Screen, a preset menu and a hover hint on
-  every control, one accent per plugin, pixel display type over a mono body; small windows, lots
-  of icons, tabs when there are many features. An optional
-  **signature piece** — a picture or visualizer that reacts to the sound, posterized, pixelated
-  and gently wobbling — is offered during discuss.
-- **Apps** — translucent glass panels over the desktop.
+One house look for plugins, the Moss engine and tools: a Max/MSP-style **patch sheet** on pure
+black — bone 1px lines, nodes and wires, lowercase Mluvka words, Azeret Mono numbers (both Czech,
+OFL), one colour per product, bars and number boxes instead of knobs, a quiet frame (mark, name,
+preset, menu) with a hint line on every control, and chrome that never animates — only signal moves.
+
+- **Plugins** — the patch panel: sections, a signal-path patch, windows for pictures, bars, number
+  boxes, segments, tabs, a preset menu. One **flex** piece per product is offered during discuss:
+  liquid glass (a computed refracting lens), a photo window, or a line visualizer.
+- **Tools and apps** (the Moss editor, Electron, web tools) — the same components at tool density
+  in an ImGui-style pane shell; opaque black windows.
 
 Each half ships copy-verbatim tokens, component code, a reference mockup with its screenshot,
 and a checklist Claude runs against its own screenshot before showing you anything.

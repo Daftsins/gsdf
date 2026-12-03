@@ -1,25 +1,25 @@
-// PluginCanvas.tsx — GSDF Style Guide by Daftsins (from alive:drums' App.tsx).
+// PluginCanvas.tsx — GSDF Style Guide by Daftsins.
 // The panel is DESIGNED at CANVAS_W x CANVAS_H and SCALED AS ONE PIECE to the editor
 // window: nothing inside reflows, and nothing inside uses vw/vh (they double-count
 // under the transform). Scale = 1 at the design size; it is floored to 2 decimals
 // because an unrounded fractional transform blurs text.
 //
 // Size: no fixed size — the SMALLEST window that fits the plugin without crowding
-// (alive:medium / alive:drums are 620x410; grow only when the content needs it).
+// (the reference panel is 420x520; grow only when the content needs it).
 // An EXISTING plugin keeps its size. Keep CANVAS_W/H, tokens.css
 // --panel-w/h and the editor's base size in step; the native window is aspect-locked
 // and resizable (0.5x..2.5x for a new plugin; an existing one keeps its limits).
 //
-// Also mounts the HintProvider (hint-core.ts). The ground is flat black — no grain,
-// noise or specks (an earlier grain layer was removed at the user's request).
+// Also mounts the HintProvider (hint-core.ts). The canvas draws the outer 1px bone frame.
 //
-// Children, top to bottom: <Masthead/> · <TabBar/>? · <div className="body">…</div> · <StatusStrip/>?
+// Children, top to bottom (the quiet frame):
+//   <Header/> · <TabBar/>? · <div className="body">…sections…</div> · <Footer/>
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { HintProvider } from './Hint';
 
-export const CANVAS_W = 620;
-export const CANVAS_H = 410;
+export const CANVAS_W = 420;
+export const CANVAS_H = 520;
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function useCanvasScale(): number {

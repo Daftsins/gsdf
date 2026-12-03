@@ -1,112 +1,116 @@
 /* tokens.css — GSDF Style Guide by Daftsins · plugin half.
    Copy to ui/src/index.css. Import it in main.tsx BEFORE App (see plugin.md §2).
    This file is the ONLY place a hex value may appear. Component CSS binds to the
-   --ink-* roles, never to a primitive, never to a raw hex.
+   roles below, never to a primitive, never to a raw hex.
 
-   Fonts: copy assets/plugin/fonts/* to ui/src/assets/fonts/ (OFL-1.1, bundled —
-   a plugin runs offline in a DAW, so no CDN, ever). */
+   The look in one line: a Max-style patch sheet — bone 1px lines on pure black,
+   lowercase Mluvka words, Azeret Mono numbers, one colour per product.
+
+   Fonts: copy assets/plugin/fonts/* to ui/src/assets/fonts/ (both SIL OFL 1.1,
+   bundled — a plugin runs offline in a DAW, so no CDN, ever). Both are Czech:
+   Mluvka by Fungi Type (Jiří Krblich), Azeret Mono by Displaay (Martin Vácha). */
 
 @font-face {
-  font-family: 'Silkscreen';
-  src: url('./assets/fonts/Silkscreen-Regular.woff2') format('woff2');
-  font-weight: 400;
+  font-family: 'Mluvka';
+  src: url('./assets/fonts/Mluvka-variable.woff2') format('woff2');
+  font-weight: 200 900;
   font-style: normal;
-  font-display: block;   /* the pixel face never renders through a fallback, even for one frame */
+  font-display: block;   /* never flash a fallback face */
 }
 @font-face {
-  font-family: 'Space Mono';
-  src: url('./assets/fonts/SpaceMono-Regular.woff2') format('woff2');
-  font-weight: 400;
+  font-family: 'Azeret Mono';
+  src: url('./assets/fonts/AzeretMono-variable.woff2') format('woff2');
+  font-weight: 100 900;
   font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Space Mono';
-  src: url('./assets/fonts/SpaceMono-Bold.woff2') format('woff2');
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
+  font-display: block;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  /* ── primitives: three colours. THE ACCENT is the one line a new plugin changes. ── */
-  --color-bg:     #000000;   /* black ground */
-  --color-bone:   #ded3bc;   /* the light ink: type, hairlines, fills */
-  --color-accent: #f08a24;   /* ONE per plugin — pick from plugin.md §3 */
+  color-scheme: dark;
 
-  /* ── the bone ladder, pre-composited on black (bone @ 1 / .65 / .40 / .26 / .16).
+  /* ── primitives ──
+     Black and bone always lead. THE PRODUCT COLOUR is the one line a new product
+     changes: any hue that passes `node assets/check-colour.mjs <hex>` (contrast on
+     black, not a grey, not too close to bone or the reserved colours). */
+  --color-bg:      #000000;   /* pure black ground, flat, no texture */
+  --color-bone:    #E8E4DA;   /* the light ink: lines, type, fills */
+  --color-product: #E8A33B;   /* ONE per product (amber = tape demo; Moss #E8892B; acme #DA4E2F) */
+
+  /* reserved signal colours — shared by every product, never a product colour */
+  --color-rec:  #FF453A;      /* record, clip, destructive */
+  --color-sync: #5BD68C;      /* synced, locked, ok */
+
+  /* ── the bone ladder, pre-composited on black (bone x 1 / .60 / .40 / .24 / .13).
        Solid colours, not alpha: the contrast declared is the contrast rendered.
-       Do not invent steps. Never put `opacity` on text or a text ancestor. ── */
-  --ink-text:   #ded3bc;   /* 1.00  values, names, primary labels        14.2:1 */
-  --ink-dim:    #90897a;   /* 0.65  labels, captions, hint body           6.1:1 */
-  --ink-rule:   #59544b;   /* 0.40  hairlines, borders, struck labels — NEVER readable text (2.8:1) */
-  --ink-raised: #3a3731;   /* 0.26  filled buttons, unlit pips/cells, the selected row's ground */
-  --ink-hair:   #24221e;   /* 0.16  slider wells, hover wash, empty pips on an empty panel */
+       Never put `opacity` on text. ── */
+  --ink-text:  #E8E4DA;   /* 1.00  words, values, every structural 1px line      16.5:1 */
+  --ink-dim:   #8B8983;   /* 0.60  hints, units, secondary words, wire labels     6.0:1 */
+  --ink-rule:  #5D5B57;   /* 0.40  disabled words and lines only — never readable text */
+  --ink-line:  #383734;   /* 0.24  section rules, scope grids, unlit meter cells */
+  --ink-hair:  #1E1D1C;   /* 0.13  the faint wash under a held control, if any */
 
   /* ── roles ── */
-  --ink-live:      var(--color-accent);   /* "on / selected / now": a GROUND or a MARK, and as text
-                                             ONLY for the name of the thing that is now (plugin.md §3) */
-  --ink-on-accent: #000000;               /* text and glyphs sitting on the accent */
-  --ink-on-bone:   #000000;               /* text and glyphs sitting on a bone fill */
-  /* An alias resolves where it is declared: if the accent is overridden on a
+  --ink-live:     var(--color-product);  /* hover, selected, dragging, "on", live signal */
+  --ink-on-live:  #000000;               /* text sitting on a product-colour fill */
+  --ink-on-bone:  #000000;               /* text sitting on a bone fill (active tab, window strip) */
+  /* An alias resolves where it is declared: if --color-product is overridden on a
      descendant, re-declare --ink-live there too. */
 
-  /* ── type ── */
-  --font-display: 'Silkscreen', 'Space Mono', ui-monospace, monospace;
-  --font-body:    'Space Mono', ui-monospace, monospace;
+  /* ── type: two Czech faces, both lowercase-first ──
+     words (labels, names, sections, hints) = Mluvka
+     numbers, units, codes, readouts       = Azeret Mono */
+  --font-word: 'Mluvka', ui-sans-serif, system-ui, sans-serif;
+  --font-num:  'Azeret Mono', ui-monospace, monospace;
 
-  --text-nano:  8px;    /* version string */
-  --text-micro: 9px;    /* cell-row codes under a strip of cells */
-  --text-xs:    10px;   /* hint body, small segment cells */
-  --text-sm:    11px;   /* values beside a bar, list-row codes */
-  --text-md:    12px;   /* THE panel size: labels, names, buttons, rows (alive:medium) */
-  --text-base:  13px;   /* a display caption, a 800-wide panel's labels */
-  --text-lg:    18px;   /* a hero read-out */
-  --text-xl:    26px;   /* one big number per screen, at most */
-  --text-2xl:   38px;   /* splash / signature overprint only */
+  --text-xs:   9px;    /* wire percentages, tiny codes */
+  --text-sm:   10px;   /* values and units (Azeret), hint sentence */
+  --text-md:   11px;   /* THE panel size: labels, sections, buttons, nodes (Mluvka) */
+  --text-name: 13px;   /* the product name in the header, weight 700 */
+  --text-lg:   18px;   /* a secondary readout */
+  --text-xl:   30px;   /* one big readout per screen, at most (Azeret 300) */
 
-  --track-body: 0.04em; /* everything — alive:medium uses no other tracking */
-  --track-caps: 0.16em; /* spaced-out caps: masthead buttons, tiny codes under cells */
+  --weight-word: 450;  /* Mluvka body */
+  --weight-name: 700;  /* product name, hint title */
+  --weight-num:  400;  /* Azeret values */
+  --weight-big:  300;  /* Azeret big readout */
+  --track-word:  0;    /* Mluvka: no extra tracking */
+  --track-num:   0.02em;
 
-  /* ── spacing: tight on purpose — the window is small ── */
+  /* ── spacing: a 2px grid ── */
   --space-0: 2px;
   --space-1: 4px;
   --space-2: 6px;
-  --space-3: 9px;
-  --space-4: 12px;
-  --space-5: 16px;
-  --space-6: 22px;
+  --space-3: 10px;     /* panel inner padding */
+  --space-4: 14px;
+  --space-5: 20px;
 
-  /* ── shape: no rounded corners, no shadows, 1px lines ── */
+  /* ── shape: square corners, 1px lines, no shadows, no gradients ──
+     The ONE exception is the liquid-glass flex (GlassLens.tsx): a capsule. */
   --radius: 0px;
   --hair: 1px;
+  --tab-cut: 6px;      /* the slanted corner on an active tab / pressed segment (bottom-right) */
 
   /* ── the window: designed at this size, scaled as one piece (PluginCanvas).
-       No fixed size: the SMALLEST window that fits the plugin without crowding
-       (alive:medium / alive:drums are 620x410; grow only when the content needs it).
-       An existing plugin keeps its size. Change these two with CANVAS_W/H and the editor. ── */
-  --panel-w: 620px;
-  --panel-h: 410px;
-  --row-mast:   28px;   /* masthead */
-  --row-head:   28px;   /* a zone's section head: LABEL ········ status */
-  --row-tabs:   22px;   /* tab bar, when tabs are not in the masthead */
-  --row-status: 22px;   /* optional status strip (meters) */
-  --row-list:   26px;   /* a selectable list row */
-  --ctl-sm: 18px;       /* masthead buttons, small segments */
-  --ctl-md: 24px;       /* body buttons, segments, tabs */
-  --ctl-lg: 28px;       /* text fields, modal buttons */
-  --bar-h:  10px;       /* a bar slider's bar */
-  --pip-w:  14px;       /* a step-meter pip */
-  --pip-h:  10px;
-  --icon:   10px;       /* one pixel-icon cell = 1px; 20px = the 2x size */
+       No fixed size: the SMALLEST window that fits the content without crowding.
+       An existing plugin keeps its size. Change with CANVAS_W/H and the editor. ── */
+  --panel-w: 420px;
+  --panel-h: 520px;
+  --row-head:   32px;  /* the quiet header: mark · name · preset ▾ · menu */
+  --row-hint:   22px;  /* the footer hint line */
+  --row-sec:    22px;  /* a section label + its rule */
+  --row-ctl:    18px;  /* a bar row, a list row, a key/value row */
+  --ctl-h:      20px;  /* dropdowns, buttons, segments, tabs, number boxes */
+  --bar-h:      12px;  /* a bar's outlined box */
+  --node-h:     18px;  /* a patch node */
+  --port:       6px;   /* a node's outlet tab (bottom-left), 6x4 */
+  --strip-h:    16px;  /* a window's bone title strip */
+  --icon:       10px;  /* pixel line icons: 10 or 20, never between */
 
-  /* ── motion ── */
-  --dur-ui:   120ms;    /* the only UI transition length (opacity/colour fades) */
-  --boil-ms:  140ms;    /* signature-piece displacement frame */
-  --meter-hz: 30;       /* meters/visualisers poll rate */
-  /* The ground is FLAT black: no grain, no noise, no specks, no texture. */
+  /* ── motion: the chrome NEVER animates. Hover, press, tabs, menus: instant.
+       Only signal moves — wires, scopes, meters, the flex piece. ── */
+  --meter-hz: 30;      /* meters / scopes / wire brightness redraw rate */
 }
 
 body {

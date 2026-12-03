@@ -1,12 +1,13 @@
-/* Badge.css — GSDF Style Guide by Daftsins. Roles only, no hex. */
+/* Badge.css — GSDF Style Guide by Daftsins. Roles only, no hex.
+   A small state word in a box. off = dim outline; on = product-colour fill, black word. */
 .badge {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 var(--space-2);
-  background: var(--ink-raised);
+  height: 16px;
+  padding: 0 var(--space-1);
+  border: var(--hair) solid var(--ink-dim);
   color: var(--ink-dim);
-  font-size: var(--text-md);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
-.badge--on { background: var(--ink-live); color: var(--ink-on-accent); }
+.badge--on { background: var(--ink-live); border-color: var(--ink-live); color: var(--ink-on-live); }
