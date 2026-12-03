@@ -14,15 +14,18 @@ Version 2.0 is built around one idea: **projects made with GSDF must hold up in 
 That means fixing causes, not symptoms — so the rules below are not advice, several of them are
 enforced by the `gsdf` tool itself.
 
-## Install
+## Install — one command
 
 ```bash
-git clone https://github.com/Daftsins/gsdf.git && cd gsdf
-./install.sh --global      # /gsdf:* in every project; `gsdf` on your PATH
+curl -fsSL https://raw.githubusercontent.com/Daftsins/gsdf/main/install.sh | bash
 ```
 
-Restart Claude Code, then `/gsdf:help`. `gsdf update` (or `/gsdf:update`) keeps it current; the
-status line shows an arrow when a new release is out.
+That installs GSDF for every project **and the plugin kit** (below), including the plugin
+validators. Needs macOS or Linux with `git` and `python3` (on a Mac: `xcode-select --install`);
+plugin projects also need CMake and Node. Restart Claude Code, then `/gsdf:help`.
+
+Already cloned it? `./install.sh --global`. Staying current: `gsdf update` (the status line shows
+an arrow when a release is out).
 
 A project started with GSDF 1.x or GSD: `gsdf next` will say `migrate`. Run `gsdf migrate` to see
 exactly what it would change (nothing is touched), then `gsdf migrate --apply`. A git snapshot is
@@ -34,7 +37,7 @@ taken first.
 
 | preset | for | what it adds |
 |---|---|---|
-| `plugin` | audio effects and instruments | plugin rules (measure, don't guess; prove it at every sample rate; real-time safety), validator checks |
+| `plugin` | audio effects and instruments | the plugin kit, plugin rules (measure, don't guess; prove it at every sample rate; real-time safety), validators |
 | `mac-app` | desktop apps | build + install as the rebuild step, house UI style |
 | `website` | sites, web apps, WordPress | build + local serve, visual checks at desktop and mobile width |
 | `generic` | everything else (e.g. a game engine) | reads the project's own build rules from its repo |
@@ -42,6 +45,30 @@ taken first.
 In a plugin project GSDF assumes you are an audio engineer: it talks in sound and signal flow, not
 code. Any technical question comes with a researched recommendation, so "go with the
 recommendation" is always a safe answer. GSDF researches **before** it asks.
+
+## The plugin kit
+
+Plugins are GSDF's main focus, so the kit to build them ships with GSDF — no paid framework, and no
+dependence on any outside website staying up.
+
+- **A pinned copy of the [Sonore SDK](https://github.com/SonorieAI/sonore-sdk)** (Apache-2.0, free at
+  any revenue): one `src/plugin.cpp` builds **CLAP, VST3, AU, AUv3, LV2 and a standalone app**, with
+  a large DSP library and a WebView or native UI. GSDF carries its own copy, patched (Sonorie's
+  marketplace licensing can't be switched on) and updated only on purpose, after every format
+  builds and validates on a real machine (`plugin-kit/`, `tests/test_kit.sh`).
+- **Validators** — clap-validator, pluginval at strictness 10, and auval on macOS — run as one
+  verify step: `gsdf kit validate`.
+- **Dormant until needed**: app, website and other projects carry none of it. In a plugin project,
+  `gsdf kit link` switches on the kit's lookup tools (an MCP server that lets Claude check real SDK
+  names instead of guessing) and its skill, for that project only.
+
+```
+gsdf kit              what's installed           gsdf kit link        wire this project to the kit
+gsdf kit new "Name"   start a plugin (--instrument)  gsdf kit validate    every validator on the build
+gsdf kit tools        (re)download validators    gsdf kit install     copy the build into the plug-in folders
+```
+
+`/gsdf:new-project` does all of this for you when you describe a plugin.
 
 ## The rules (`gsdf rules`)
 
@@ -121,6 +148,7 @@ commit rules, a low-context warning, and the next step printed when a session st
 
 ```bash
 python3 -m unittest tests/test_core.py tests/test_docs.py
+bash tests/test_kit.sh      # builds a real plugin from the kit: every format, ctest, render, validators
 GSDF_CORPUS=~/code python3 -m unittest tests.test_core.PlanParser.test_corpus   # every real plan under a folder
 ```
 
