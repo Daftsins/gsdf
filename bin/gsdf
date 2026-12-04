@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "2.1.3"
+VERSION = "2.1.4"
 import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from contextlib import contextmanager
 from datetime import datetime, date
