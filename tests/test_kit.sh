@@ -17,8 +17,16 @@ done
 ctest --test-dir build -C Release --output-on-failure >"$W/ctest.log" 2>&1 && ok "ctest (verify + realtime allocation audit)" || { bad "ctest"; tail -30 "$W/ctest.log"; }
 APP="$(find build -maxdepth 4 -type f -perm -u+x -name 'KitCheckApp*' | head -1)"; [ -z "$APP" ] && APP="$(find build -path '*KitCheckApp.app/Contents/MacOS/*' -type f | head -1)"
 if [ -n "$APP" ]; then "$APP" --render "$W/out.wav" 2 >/dev/null 2>&1 && [ -s "$W/out.wav" ] && ok "offline render" || bad "offline render"; else bad "standalone app not found"; fi
-command -v clap-validator >/dev/null && { clap-validator validate "$(find build -name '*.clap' | head -1)" >"$W/cv.log" 2>&1 && ok "clap-validator" || bad "clap-validator"; }
-command -v pluginval >/dev/null && { pluginval --strictness-level 10 --validate "$(find build -name '*.vst3' | head -1)" >"$W/pv.log" 2>&1 && ok "pluginval 10" || bad "pluginval"; }
+# the validators GSDF installs live in its own folder, not on PATH: ask gsdf where (a check
+# that silently skipped them is how an unsigned CLAP bundle got through).
+tool(){ command -v "$1" 2>/dev/null || python3 "$ROOT/bin/gsdf" kit status | sed -n "s/^$1 *//p" | grep '^/' ; }
+CV="$(tool clap-validator)"; PV="$(tool pluginval)"
+if [ -n "$CV" ]; then "$CV" validate "$(find build -name '*.clap' | head -1)" >"$W/cv.log" 2>&1 && ok "clap-validator" || { bad "clap-validator"; tail -15 "$W/cv.log"; }; else bad "clap-validator not installed (gsdf kit tools)"; fi
+if [ -n "$PV" ]; then "$PV" --strictness-level 10 --validate "$(find build -name '*.vst3' | head -1)" >"$W/pv.log" 2>&1 && ok "pluginval 10" || { bad "pluginval"; tail -15 "$W/pv.log"; }; else bad "pluginval not installed (gsdf kit tools)"; fi
+if [ "$(uname)" = Darwin ]; then
+  for ext in clap vst3 component; do B="$(find build -name "*.$ext" -maxdepth 4 | head -1)"
+    codesign --verify "$B" >/dev/null 2>&1 && ok "bundle .$ext is signed" || bad "bundle .$ext is not signed"; done
+fi
 if [ "$(uname)" = Darwin ]; then
   C="$(find build -name '*.component' | head -1)"; mkdir -p ~/Library/Audio/Plug-Ins/Components; cp -R "$C" ~/Library/Audio/Plug-Ins/Components/
   killall -9 AudioComponentRegistrar >/dev/null 2>&1; auval -v aufx Kchk Gsdf >"$W/auval.log" 2>&1 && ok "auval" || { bad "auval"; tail -15 "$W/auval.log"; }
