@@ -1591,6 +1591,32 @@ def hook_context(d):
     except Exception: pass
     return out
 
+def shell_top(cmd):
+    """The command text the shell runs as commands: heredoc bodies removed (they are data)."""
+    return re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", "", cmd, flags=re.S)
+
+def commit_dir(cmd, cwd):
+    """The folder a real `git commit` in this command runs in, or None if it runs none.
+    Follows every `cd`/`pushd` before it and `git -C <dir>`; text that merely mentions
+    git and commit (a heredoc, an echo, a grep) is not a commit. Judging the session cwd let a
+    commit in another repo be refused or allowed by the wrong project's mode."""
+    import shlex
+    here, top = Path(cwd), shell_top(cmd)
+    def move(target):
+        nonlocal here
+        try: t = shlex.split(target)[0]
+        except (ValueError, IndexError): return
+        here = (here / os.path.expanduser(t)).resolve()
+    for seg in re.split(r"&&|\|\||;|\n|\|", top):
+        seg = seg.strip().lstrip("( ").rstrip(") ").strip()
+        c = re.match(r"^(?:cd|pushd)\s+(.+)$", seg)
+        if c: move(c.group(1)); continue
+        g = re.match(r"^(?:\w+=\S*\s+)*git((?:\s+-C\s+(?:'[^']*'|\"[^\"]*\"|\S+))?)\s+commit\b", seg)
+        if g:
+            if g.group(1).strip(): move(re.sub(r"^\s*-C\s+", "", g.group(1)))
+            return str(here)
+    return None
+
 def commit_message(cmd):
     """Every message part of a `git commit` command, joined like git joins them (blank line
     between -m parts). Reading only the first -m let `-m subject -m 'Co-Authored-By: …'` through."""
@@ -1621,9 +1647,10 @@ def cmd_hook(name):
             if why: sys.stderr.write(why + "\n"); return 2
         elif name == "commit":
             cmd = (d.get("tool_input") or {}).get("command", "")
-            if not re.search(r"\bgit\b[^|;&]*\bcommit\b", cmd): return 0
+            where = commit_dir(cmd, d.get("cwd") or os.getcwd())
+            if where is None: return 0
             msg = commit_message(cmd)
-            if d.get("cwd"): os.chdir(d["cwd"])
+            os.chdir(where)
             pl = planning()
             if not pl: return 0
             probs = commit_problems(msg, pl) if msg is not None else ([] if re.search(r"--no-edit|-F\b|-C\b", cmd) else ["pass the message with -m so it can be checked"])

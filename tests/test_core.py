@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GSDF 2.0 core tests. Each test covers a CLASS of bug from the 1.x log, not one example.
 Run: python3 -m unittest tests/test_core.py   (GSDF_CORPUS=<dir> adds the real-plan corpus test)"""
-import importlib.machinery, importlib.util, io, json, os, random, shutil, subprocess, sys, tempfile, unittest
+import importlib.machinery, importlib.util, io, json, os, random, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -372,6 +372,28 @@ class Gates(unittest.TestCase):
             g.save_mstate(t.pl, {"active": "01", "mode": "iterate"})
             self.assertTrue(any("once per phase" in x for x in g.commit_problems("fix the knob", t.pl)), "no commits mid-iterate")
         finally: t.cleanup()
+
+    def test_commit_hook_judges_the_repo_git_commits_in(self):
+        """Session cwd in a project mid-plan; the command commits in ANOTHER repo (cd / git -C /
+        pushd / a subshell). The hook must judge that repo's mode, not the session's."""
+        busy, other = Tree(order=["01"]), Tree(order=["01"])
+        try:
+            g.save_mstate(busy.pl, {"active": "01", "mode": "plan"})
+            g.save_mstate(other.pl, {"active": None, "mode": "quick"})
+            o = shlex.quote(str(other.root)); b = shlex.quote(str(busy.root))
+            cases = [("cd %s && git commit -m 'fix the knob'" % o, 0), ("git -C %s commit -m 'fix the knob'" % o, 0),
+                     ("(cd %s && git add -A && git commit -m 'fix the knob')" % o, 0), ("pushd %s && git commit -m 'fix the knob'" % o, 0),
+                     ("cd %s; git commit -m 'fix the knob'" % o, 0),
+                     ("git commit -m 'fix the knob'", 2), ("cd %s && git commit -m 'fix the knob'" % b, 2),
+                     ("cd %s && ls && cd %s && git commit -m 'fix the knob'" % (o, b), 2),
+                     # only a real commit counts: text that mentions one is data
+                     ("python3 - <<'EOF'\nprint('git add -A && git commit -m x')\nEOF", 0),
+                     ("echo 'then run git commit -m x'", 0), ("grep -n 'git commit' notes.md", 0),
+                     ("GIT_AUTHOR_NAME=me git commit -m 'fix the knob'", 2)]
+            for cmd, want in cases:
+                r = subprocess.run([sys.executable, str(BIN), "hook", "commit"], input=json.dumps({"cwd": str(busy.root), "tool_input": {"command": cmd}}), capture_output=True, text=True)
+                self.assertEqual(r.returncode, want, cmd + "\n" + r.stderr)
+        finally: busy.cleanup(); other.cleanup()
 
     def test_secret_guard(self):
         for path, bad in ((".env", True), ("a/.env.local", True), (".env.example", False), ("key.pem", True), ("README.md", False)):
