@@ -44,6 +44,8 @@ fi
 
 echo "Installing GSDF → $DEST"
 mkdir -p "$DEST/commands/gsdf" "$DEST/agents" "$DEST/skills" "$DEST/bin"
+# Replace what GSDF owns, so a file GSDF stopped shipping never lingers after an update.
+rm -f "$DEST"/commands/gsdf/*.md "$DEST"/agents/gsdf-*.md
 cp "$SRC"/.claude/commands/gsdf/*.md "$DEST/commands/gsdf/"
 cp "$SRC"/.claude/agents/gsdf-*.md   "$DEST/agents/"
 for sk in gsdf-templates gsdf-style; do  # templates carry RULES.md and presets/

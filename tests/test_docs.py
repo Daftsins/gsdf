@@ -123,3 +123,48 @@ class Docs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DUP = re.compile(r"^(?P<stem>.+) \d+(?P<ext>(\.[^/ ]+)*)$")
+
+
+def finder_duplicates(paths):
+    """'name 2.ext' beside an existing 'name.ext': a Finder/iCloud copy, never a real file."""
+    have = set(paths)
+    out = []
+    for p in paths:
+        parent, _, base = p.rpartition("/")
+        m = DUP.match(base)
+        if m and ((parent + "/" if parent else "") + m.group("stem") + m.group("ext")) in have:
+            out.append(p)
+    return out
+
+
+class Hygiene(unittest.TestCase):
+    def test_finder_duplicates_detected(self):
+        # the check must be able to fail (rule 8)
+        self.assertEqual(finder_duplicates(["a/x.md", "a/x 2.md", "b/DEV 2/y.txt", "c 2"]), ["a/x 2.md"])
+
+    def test_no_finder_duplicates_tracked(self):
+        import subprocess
+        files = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True).stdout.decode().split("\0")
+        dups = finder_duplicates([f for f in files if f])
+        self.assertEqual(dups, [], "%d Finder/iCloud duplicate files are tracked, e.g. %s" % (len(dups), dups[:5]))
+
+    def test_install_replaces_what_it_owns(self):
+        """A file GSDF stopped shipping must not survive a reinstall in the folders GSDF owns."""
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            home, proj = Path(t) / "home", Path(t) / "proj"
+            home.mkdir(); proj.mkdir()
+            env = dict(os.environ, HOME=str(home))
+            run = lambda: subprocess.run(["bash", str(ROOT / "install.sh"), str(proj)], env=env, capture_output=True, text=True)
+            r = run(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            cl = proj / ".claude"
+            stale = [cl / "commands" / "gsdf" / "retired 2.md", cl / "agents" / "gsdf-retired.md",
+                     cl / "skills" / "gsdf-templates" / "RULES 2.md"]
+            for s in stale: s.write_text("stale")
+            keep = cl / "agents" / "someone-elses.md"; keep.write_text("not ours")
+            r = run(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual([str(s) for s in stale if s.exists()], [])
+            self.assertTrue(keep.exists(), "install must not touch files it does not own")
