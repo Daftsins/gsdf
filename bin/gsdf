@@ -500,13 +500,21 @@ def cmd_check(pl):
     print("ok — %d phase(s), structure is clean" % len(ents))
 
 def cmd_plans_supersede(pl, p, plan, reason):
-    """Mark a plan that never ran as replaced. A plan with any summary ran (or was already
-    replaced): its history stays."""
+    """Mark a plan as replaced: one that never ran, or one whose run stopped (blocked or
+    partial) and is replaced by new plans. A blocked or partial run keeps its summary, with
+    `was:` naming its old status; a complete plan is history and is never replaced."""
     if not reason.strip(): raise GsdfError("say why: gsdf plans %s --supersede %s --why \"<reason>\"" % (p.id, plan))
     x = next((x for x in plans_of(p) if x.id == plan or "%s-%s" % (p.id, x.id) == plan), None)
     if not x: raise GsdfError("phase %s has no plan %s" % (p.id, plan))
-    if x.has_summary: raise GsdfError("%s-%s already has a summary (status %s) — its history stays" % (p.id, x.id, x.status))
-    write(p.f("%s-SUMMARY.md" % x.id), "---\nphase: %s\nplan: %s\nstatus: superseded\nsuperseded: %s\n---\n# Superseded\n\n%s\n" % (p.id, x.id, now(), reason))
+    if not x.has_summary:
+        write(p.f("%s-SUMMARY.md" % x.id), "---\nphase: %s\nplan: %s\nstatus: superseded\nsuperseded: %s\n---\n# Superseded\n\n%s\n" % (p.id, x.id, now(), reason))
+    elif x.status in ("blocked", "partial"):
+        old = read(x.summary)
+        m = re.match(r"---\n(.*?)\n---\n", old, re.S)
+        if not m or not re.search(r"(?m)^status:", m.group(1)): raise GsdfError("%s has no status line in its frontmatter" % x.summary.name)
+        fm = re.sub(r"(?m)^status:.*$", "status: superseded\nwas: %s\nsuperseded: %s" % (x.status, now()), m.group(1), count=1)
+        write(x.summary, "---\n%s\n---\n%s\n## Superseded\n\n%s\n" % (fm, old[m.end():].rstrip("\n"), reason))
+    else: raise GsdfError("%s-%s already has a summary (status %s) — its history stays" % (p.id, x.id, x.status))
     print("%s-%s superseded" % (p.id, x.id))
 
 def cmd_plans(pl, p):
@@ -1967,7 +1975,7 @@ def build_parser():
     pss.add_parser("advance", help="approve's bookkeeping: mark complete, move to the next phase").add_argument("phase")
     s = pss.add_parser("skip", help="skip a phase on purpose"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
     s = pss.add_parser("retire", help="move a phase's old dir to phases/.retired/ (phase left the roadmap or its id means new work)"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
-    s = add("plans", "a phase's plans, parsed, as JSON; --supersede marks one that never ran as replaced", True)
+    s = add("plans", "a phase's plans, parsed, as JSON; --supersede marks one that never ran, or a blocked/partial one, as replaced", True)
     s.add_argument("--supersede", metavar="PLAN"); s.add_argument("--why", nargs="+", default=[])
     add("waves", "execution waves, as JSON", True)
     add("conflicts", "exit 1 if two plans in one wave write the same file or drive the same app", True)

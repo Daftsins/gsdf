@@ -69,7 +69,8 @@ P unplanned|planned with a `**Waits for**: <path> <id>` whose phase there is not
 ```
 `gsdf phase retire <id> "<reason>"` moves a phase dir to `phases/.retired/` (its phase left the
 roadmap, or the id now means new work; never an approved phase). `gsdf plans <id> --supersede
-<plan> --why "<reason>"` marks a plan that never ran as replaced.
+<plan> --why "<reason>"` marks a plan as replaced: one that never ran, or a `blocked`/`partial` one
+(its summary is kept, `was:` names the old status); a `complete` plan is never replaced.
 No other heuristic. A PLAN file alone never makes a phase "started". Writing plans ahead for a
 later phase does not move the pointer.
 

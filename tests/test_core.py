@@ -578,6 +578,25 @@ class Restructure(unittest.TestCase):
             code, out = t.cli("plans", "01", "--supersede", "02"); self.assertNotEqual(code, 0, "a reason is required")
         finally: t.cleanup()
 
+    def test_supersede_a_blocked_or_partial_plan_keeps_its_history(self):
+        for was in ("blocked", "partial"):
+            t = Tree(order=["01"])
+            try:
+                t.plan("01", "01"); t.summary("01", "01", status=was); t.plan("01", "02"); t.active("01")
+                self.assertEqual(t.next(), "blocked 01")
+                code, out = t.cli("plans", "01", "--supersede", "01", "--why", "cause", "fixed", "upstream"); self.assertEqual(code, 0, out)
+                ph = g.find(t.pl, "01")
+                st = {x.id: x.status for x in g.plans_of(ph)}
+                self.assertEqual(st["01"], "superseded")
+                body = g.read(ph.dir / "01-01-SUMMARY.md")
+                self.assertIn("did 01", body, "the run's own summary stays")
+                self.assertIn("was: %s" % was, body)
+                self.assertIn("cause fixed upstream", body)
+                self.assertEqual(t.next(), "execute 01")
+                self.assertEqual([w for w in g.waves(g.plans_of(ph))], [["02"]])
+                code, out = t.cli("plans", "01", "--supersede", "01", "--why", "x"); self.assertNotEqual(code, 0, "already superseded")
+            finally: t.cleanup()
+
 
 class Kit(unittest.TestCase):
     def test_lint_requires_the_kit_skill_for_sdk_code(self):

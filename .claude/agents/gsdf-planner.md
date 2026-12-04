@@ -25,7 +25,7 @@ another project's phase is approved says so: `**Waits for**: <path to that proje
 (e.g. `**Waits for**: ../acmeCORE 02`); `gsdf next` then says `waiting N` until it is.
 
 Rewriting a roadmap after work began: a phase dir whose phase left the roadmap, or whose id now
-means new work, goes through `gsdf phase retire <id> "<reason>"`; plans that never ran and are
+means new work, goes through `gsdf phase retire <id> "<reason>"`; plans that never ran, or that came back blocked or partial, and are
 replaced go through `gsdf plans <id> --supersede <plan> --why "<reason>"`. Never by hand.
 
 Return 5 lines: the phases, the requirement count, the biggest risk.
