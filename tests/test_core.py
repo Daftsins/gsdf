@@ -458,6 +458,21 @@ class Kit(unittest.TestCase):
             self.assertEqual(t.cli("kit", "link")[0], 0, "linking twice is fine")
         finally: t.cleanup()
 
+    def test_core_is_remembered_and_recorded_by_plugins(self):
+        t = Tree(order=["01"]); core = Path(tempfile.mkdtemp(prefix="gsdf-core-"))
+        old = os.environ.get("GSDF_CORE_FILE"); os.environ["GSDF_CORE_FILE"] = str(t.root / "core.json")
+        try:
+            self.assertIn("no core yet", t.cli("core")[1])
+            self.assertEqual(t.cli("core", "set", "acme", "CORE", "--path", str(core))[0], 0)
+            self.assertEqual(t.cli("core", "path")[1].strip(), str(core.resolve()))
+            g.save_config(t.pl, {"preset": "plugin", "verify": {}})
+            t.cli("kit", "link")
+            self.assertEqual(g.config(t.pl)["core"]["name"], "acme CORE")
+        finally:
+            if old is None: os.environ.pop("GSDF_CORE_FILE", None)
+            else: os.environ["GSDF_CORE_FILE"] = old
+            shutil.rmtree(core, ignore_errors=True); t.cleanup()
+
     def test_licensing_patch_present(self):
         h = (g.kit_root() / "framework" / "sdk" / "include" / "sonore" / "clap_wrapper.h").read_text()
         self.assertIn("marketplace licensing is disabled", h)

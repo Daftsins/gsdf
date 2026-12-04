@@ -1,0 +1,8 @@
+{
+  "ui_first": false,
+  "rebuild": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release",
+  "verify": {
+    "build": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release",
+    "test": "ctest --test-dir build -C Release --output-on-failure"
+  }
+}

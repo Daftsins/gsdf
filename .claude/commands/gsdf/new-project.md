@@ -22,6 +22,7 @@ researched recommended answer, so "go with the recommendation" is always safe.
 | type | when | preset |
 |---|---|---|
 | audio plugin | an effect or instrument for a DAW | `plugin` |
+| plugin core | the user's private backbone for all their plugins | `plugin-core` |
 | mac app | a desktop app | `mac-app` |
 | website | a site or web app | `website` |
 | anything else | e.g. a game engine, a CLI, a library; its build rules live in its own repo | `generic` |
@@ -32,8 +33,15 @@ For a plugin, the user is an audio engineer who may not program: talk in sound, 
 feel, and decide technical matters yourself. Plugins build on GSDF's plugin kit, a pinned and
 patched copy of the Sonore SDK (`gsdf kit` shows it): one `src/plugin.cpp` builds CLAP, VST3,
 AU and a standalone app. Ask whether it's an effect or an instrument (recommend from the
-description). In a repo that already holds plugin code, read it first: a shared library or a
-bench app built on the kit needs its own CMake layout instead of `gsdf kit new`.
+description).
+
+**Every plugin builds on the user's core** (presets/plugin-core/CORE-BLUEPRINT.md). If `gsdf core`
+says there is none, this is their first plugin: explain in two lines that the first plugin starts
+by building their own private core (modules, engine, base GUI, session safety, licensing slot, a
+simple Dev Bench), so it costs more, and every later plugin reuses it. Ask its name (recommend
+`<brand>CORE`), then set the core up as its own project in a sibling folder with preset
+`plugin-core` and register it (`gsdf core set "<Name>" --path <folder>`). The plugin waits until
+the core's first phases are approved. A `plugin-core` project follows the blueprint's phases.
 
 **3. Research.** Read what exists: README, build files, docs, tests, the folders. Look up on the
 web what the user named (a reference plugin, a format, a framework). Note what you learned;

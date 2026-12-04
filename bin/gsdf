@@ -943,7 +943,8 @@ def cmd_init(name, preset):
 def cmd_rules(pl):
     t = kit_dir()
     preset = (config(pl).get("preset") if pl else None) or "generic"
-    for f in ([t / "RULES.md", t / "presets" / preset / "RULES.md"] if t else []):
+    chain = ["plugin", preset] if preset.startswith("plugin-") else [preset]   # a plugin core follows the plugin rules too
+    for f in ([t / "RULES.md"] + [t / "presets" / x / f for x in chain for f in ("RULES.md",)] if t else []):
         if f.exists(): print(read(f).strip() + "\n")
 
 LOOSE_HEAD = re.compile(r"^(#{2,4})[ \t]*\*{0,2}Phase[ \t]+(?:[A-Z][A-Z0-9]{0,7}-)?(\d+(?:\.\d+)*)\*{0,2}[ \t]*[:–—-][ \t]*(.+?)[ \t]*$", re.M)
@@ -1461,11 +1462,15 @@ def cmd_kit(a):
         sk.parent.mkdir(parents=True, exist_ok=True); sk.symlink_to(k / "framework" / "skills" / "sonore-sdk")
         cfg = config(pl, strict=True)
         cfg["kit"] = {"upstream": info.get("commit", ""), "gsdf": VERSION, "sdk": "gsdf kit path"}
+        ci = core_info()
+        if ci and cfg.get("preset") != "plugin-core":
+            cfg["core"] = {"name": ci["name"], "commit": core_commit(ci["path"]), "path": "gsdf core path"}
         v = cfg.setdefault("verify", {})
         for key in ("clap_validator", "pluginval", "auval"):
             if isinstance(v.get(key), dict) and "skip" in v[key]: v.pop(key)
         v.setdefault("validate", "gsdf kit validate")
         save_config(pl, cfg)
+        if cfg.get("core"): print("core %s at %s recorded" % (cfg["core"]["name"], cfg["core"]["commit"][:12] or "(uncommitted)"))
         print("linked: .mcp.json → plugin-kit MCP, .claude/skills/sonore-sdk → kit skill, kit %s recorded.\n"
               "CMake: set SONORE_SDK_SOURCE to the output of `gsdf kit path`." % info.get("commit", "?")[:12])
         if not tool_path("pluginval") or not tool_path("clap-validator"): print("validators missing — run `gsdf kit tools` once")
@@ -1512,6 +1517,32 @@ def cmd_kit_validate(pl, k, info):
     if not fails and rec != info.get("commit"):
         cfg = config(pl, strict=True); cfg.setdefault("kit", {})["upstream"] = info.get("commit", ""); save_config(pl, cfg)
     return 1 if fails else 0
+
+
+# =====================================================================================
+# The user's core — their private backbone for every plugin (CORE-BLUEPRINT.md). GSDF only
+# remembers where it is; it never ships a core's code.
+# =====================================================================================
+CORE_FILE = Path(os.environ.get("GSDF_CORE_FILE", Path.home() / ".claude" / "gsdf" / "core.json"))
+def core_info():
+    try: return json.loads(CORE_FILE.read_text())
+    except Exception: return {}
+def core_commit(path):
+    r = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+def cmd_core(a):
+    if a.sub == "set":
+        d = Path(a.path).expanduser().resolve()
+        if not d.is_dir(): raise GsdfError("%s is not a folder" % d)
+        write(CORE_FILE, json.dumps({"name": " ".join(a.name), "path": str(d)}, indent=2) + "\n")
+        return print("your core: %s at %s — every new plugin builds on it" % (" ".join(a.name), d))
+    c = core_info()
+    if a.sub == "path":
+        if not c: raise GsdfError("no core yet — your first plugin starts by building one (/gsdf:new-project)")
+        return print(c["path"])
+    if not c: return print("no core yet — the first plugin starts by building one: /gsdf:new-project, preset plugin-core")
+    ok = Path(c["path"]).is_dir()
+    print("core: %s\npath: %s%s\ncommit: %s" % (c["name"], c["path"], "" if ok else "  (MISSING)", core_commit(c["path"])[:12] or "(not a git repo yet)"))
 
 
 # =====================================================================================
@@ -1668,6 +1699,10 @@ def build_parser():
     c = add("commit-check", "check a commit message against the commit rules"); c.add_argument("message", nargs="*"); c.add_argument("--hook", action="store_true", help="read a PreToolUse hook payload on stdin")
     u = add("update", "compare with GitHub and reinstall when behind")
     for f in ("--check", "--force", "--main", "--bg", "--probe"): u.add_argument(f, action="store_true")
+    cp_ = add("core", "your private plugin core: status | path | set \"<Name>\" <path>")
+    css = cp_.add_subparsers(dest="sub", metavar="<sub>")
+    css.add_parser("status", help="which core your plugins build on"); css.add_parser("path", help="the core folder")
+    cs = css.add_parser("set", help="register your core"); cs.add_argument("name", nargs="+"); cs.add_argument("--path", required=True)
     kp = add("kit", "the plugin kit: status | path | tools | new | link | validate")
     kss = kp.add_subparsers(dest="sub", metavar="<sub>")
     kss.add_parser("status", help="installed kit, pinned Sonore commit, validators")
@@ -1691,6 +1726,7 @@ def main(argv):
         return print("gsdf %s  (%s)%s" % (VERSION, Path(__file__).resolve(), "\n%d open bug report(s) — gsdf bugs" % n if n else ""))
     c = a.cmd
     if c == "hook": sys.exit(cmd_hook(a.name))
+    if c == "core": return cmd_core(a)
     if c == "kit":
         r = cmd_kit(a)
         if isinstance(r, int): sys.exit(r)
