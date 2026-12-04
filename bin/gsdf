@@ -929,6 +929,7 @@ def cmd_state(pl):
 def cmd_rebuild(pl):
     c = setting(pl, "rebuild")
     if not c: raise GsdfError('nothing to rebuild with. Set it: gsdf cfg rebuild "<command that builds and installs>"')
+    warn_cloud(pl.parent)
     code, out, secs = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", 3600)
     if code:
         print(fail_excerpt(out, 15)); print("rebuild FAILED (exit %d, %ds) — full log: .planning/logs/rebuild.log" % (code, secs)); return 1
@@ -1008,6 +1009,7 @@ def kit_dir():
 def cmd_init(name, preset):
     root = Path.cwd(); pl = root / ".planning"
     if pl.is_dir(): raise GsdfError(".planning/ already exists here")
+    warn_cloud(root)
     t = kit_dir() or die("templates not found (.claude/skills/gsdf-templates)")
     (pl / "phases").mkdir(parents=True); (pl / "quick").mkdir()
     sub = {"{{NAME}}": name, "{{DATE}}": date.today().isoformat(), "{{MILESTONE}}": "v1.0"}
@@ -1467,6 +1469,42 @@ def node_note(k):
     return ("lookup server   needs Node.js, which is not installed — Claude reads %s instead (same facts, "
             "offline). Install Node (nodejs.org or `brew install node`) to get the lookups." % (Path(k) / "framework" / "llms-full.txt"))
 
+CLOUD_DIRS = ("Library/Mobile Documents", "Library/CloudStorage", "Dropbox", "Google Drive", "OneDrive")
+
+def xattrs(path):
+    """Attribute names on a file or folder. Python has os.listxattr only on Linux; macOS needs
+    its `xattr` tool (a reader that quietly returned nothing there hid every cloud folder)."""
+    if hasattr(os, "listxattr"):
+        try: return {n: b"" for n in os.listxattr(path)}
+        except OSError: return {}
+    try: r = subprocess.run(["xattr", str(path)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired): return {}
+    return {n.strip(): b"" for n in r.stdout.splitlines() if n.strip()} if r.returncode == 0 else {}
+
+def cloud_folder(path, home=None, attrs=None):
+    """Why `path` sits in a cloud-synced folder, or ''. Seen on macOS: a build there gets
+    '<name> 2' conflict copies (one landed inside a signed bundle and broke its signature) and
+    file-provider attributes codesign rejects. Desktop & Documents in iCloud are marked with
+    com.apple.file-provider-domain-id even when syncing is switched off."""
+    home = Path(home or Path.home()); attrs = attrs or (lambda p: xattrs(str(p)))
+    p = Path(path)
+    try: rel = p.relative_to(home)
+    except ValueError: rel = None
+    if rel is not None and any(str(rel) == c or str(rel).startswith(c + "/") for c in CLOUD_DIRS):
+        where = str(rel).split("/")[0] if not str(rel).startswith("Library") else "/".join(str(rel).split("/")[:2])
+    else:
+        where = ""
+        for a in [p, *p.parents]:
+            if any(k.startswith("com.apple.file-provider-domain-id") for k in attrs(a)):
+                where = str(a.relative_to(home)) if a.is_relative_to(home) else str(a); break
+    if not where: return ""
+    return ("this project is inside ~/%s, which a cloud service manages: builds there get '<name> 2' conflict copies "
+            "and file attributes that break code signing. Move it to ~/Developer (not synced)." % where)
+
+def warn_cloud(root):
+    w = cloud_folder(Path(root).resolve())
+    if w: print("warning: " + w)
+
 def kit_mcp_name(k):
     """The MCP server name the kit's own skill tells Claude to look for (its tools are named
     mcp__<name>__sonore_*). Registering it under any other name made the skill conclude the
@@ -1639,6 +1677,7 @@ def cmd_kit(a):
         merge_into = d if d.exists() and any(d.iterdir()) else None
         out = Path(tempfile.mkdtemp(prefix="gsdf-kitnew-")) / "p" if merge_into else d
         cm = kit_setup(k, quiet=True)["cmake"]
+        warn_cloud(d if d.exists() else d.parent)
         args = [str(cm), "-DNAME=%s" % " ".join(a.name), "-DDIR=%s" % out, "-DSDK=%s" % (k / "framework" / "sdk"), "-DTYPE=%s" % ("instrument" if a.instrument else "effect")]
         if a.vendor: args.append("-DVENDOR=%s" % a.vendor)
         r = subprocess.run(args + ["-P", str(k / "framework" / "sdk" / "cmake" / "sonore_new_plugin.cmake")], capture_output=True, text=True)
@@ -1672,6 +1711,7 @@ def cmd_kit(a):
     if a.sub == "link":
         got = kit_setup(k, quiet=True)
         root = pl.parent
+        warn_cloud(root)
         mcp = json.loads(read(root / ".mcp.json") or "{}")
         servers = mcp.setdefault("mcpServers", {})
         servers.pop("plugin-kit", None)                     # the name GSDF used before 2.1.1

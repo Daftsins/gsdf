@@ -675,6 +675,28 @@ class Kit(unittest.TestCase):
                 self.assertRegex(url, r"^https://(nodejs\.org/dist|github\.com/Kitware/CMake/releases/download)/")
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
+    def test_warns_about_cloud_synced_folders(self):
+        """A build inside iCloud Drive (incl. Desktop & Documents), Dropbox, Google Drive or OneDrive
+        gets '<name> 2' conflict copies and file-provider attributes that break code signing."""
+        home = Path("/Users/x")
+        marked = {str(home / "Documents"): {"com.apple.file-provider-domain-id": b"com.apple.CloudDocs.iCloudDriveFileProvider/X"}}
+        attrs = lambda p: marked.get(str(p), {})
+        for path, cloudy in [(home / "Documents/PLUGIN DEV/acme", True), (home / "Developer/acme", False),
+                             (home / "Library/Mobile Documents/com~apple~CloudDocs/acme", True),
+                             (home / "Library/CloudStorage/Dropbox/acme", True), (home / "Dropbox/acme", True),
+                             (home / "Google Drive/My Drive/acme", True), (home / "OneDrive/acme", True), (home / "Music/acme", False)]:
+            why = g.cloud_folder(path, home=home, attrs=attrs)
+            self.assertEqual(bool(why), cloudy, "%s -> %r" % (path, why))
+        self.assertIn("~/Developer", g.cloud_folder(home / "Documents/x", home=home, attrs=attrs))
+        # the real reader on this machine (a fake one hid that Python has no listxattr on macOS)
+        if sys.platform == "darwin":
+            with tempfile.TemporaryDirectory() as t:
+                subprocess.run(["xattr", "-w", "org.gsdf.test", "1", t], check=True)   # provider marks can't be set by hand
+                self.assertIn("org.gsdf.test", g.xattrs(t), "the real reader sees a folder's attributes")
+            docs = Path.home() / "Documents"
+            if "com.apple.file-provider-domain-id" in subprocess.run(["xattr", str(docs)], capture_output=True, text=True).stdout:
+                self.assertTrue(g.cloud_folder(docs / "proj"), "this Mac's iCloud-managed Documents is found for real")
+
     def test_builders_may_use_the_kit_lookup_server(self):
         name = g.kit_mcp_name(ROOT / "plugin-kit")
         for agent in ("gsdf-executor", "gsdf-planner"):
