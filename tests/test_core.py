@@ -578,6 +578,29 @@ class Kit(unittest.TestCase):
             self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no kit rule")
         finally: t.cleanup()
 
+    def test_kit_help_is_offline_and_pinned(self):
+        """The kit's skill, llms files and lookup server work without the internet and describe
+        the pinned version: no link may lead to the SDK's live repo (its latest code, not ours)."""
+        fw = ROOT / "plugin-kit" / "framework"
+        live = re.compile(r"github\.com/SonorieAI/sonore-sdk(?!/(blob|tree)/[0-9a-f]{40}/)")
+        texts = [fw / "llms.txt", fw / "llms-full.txt"] + sorted((fw / "skills").rglob("*.md"))
+        hits = ["%s: %s" % (f.relative_to(fw), m.group(0)) for f in texts for m in live.finditer(f.read_text())]
+        self.assertEqual(hits, [], "%d live links, e.g. %s" % (len(hits), hits[:3]))
+        srv = (fw / "scripts" / "mcp-server.mjs").read_text()
+        self.assertEqual(re.findall(r"from \"(?!node:(fs|path|url|readline|process)\")[^\"]+\"", srv), [], "server imports only node built-ins")
+        self.assertNotRegex(srv, r"\bfetch\(|https?\.request|net\.connect", "server never touches the network")
+
+    def test_kit_status_says_when_node_is_missing(self):
+        t = Tree(order=["01"])
+        try:
+            env = dict(os.environ, PATH="/usr/bin:/bin", GSDF_BUGLOG=str(t.root / "b.jsonl"))
+            r = subprocess.run([sys.executable, str(BIN), "kit", "status"], cwd=t.root, capture_output=True, text=True, env=env)
+            if shutil.which("node", path="/usr/bin:/bin"): self.skipTest("node is in /usr/bin here")
+            self.assertIn("Node", r.stdout + r.stderr); self.assertIn("llms-full.txt", r.stdout + r.stderr)
+            r = subprocess.run([sys.executable, str(BIN), "kit", "status"], cwd=t.root, capture_output=True, text=True)
+            if shutil.which("node"): self.assertIn("lookup server", r.stdout)
+        finally: t.cleanup()
+
     def test_builders_may_use_the_kit_lookup_server(self):
         name = g.kit_mcp_name(ROOT / "plugin-kit")
         for agent in ("gsdf-executor", "gsdf-planner"):
