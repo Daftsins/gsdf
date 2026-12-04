@@ -1374,6 +1374,14 @@ def kit_root():
     raise GsdfError("plugin kit not found — reinstall GSDF (the kit ships with it)")
 def kit_info(k):
     return {l.split(":", 1)[0]: l.split(":", 1)[1].strip() for l in read(k / "framework" / "UPSTREAM").splitlines() if ":" in l}
+def kit_mcp_name(k):
+    """The MCP server name the kit's own skill tells Claude to look for (its tools are named
+    mcp__<name>__sonore_*). Registering it under any other name made the skill conclude the
+    server was not connected."""
+    sk = read(Path(k) / "framework" / "skills" / "sonore-sdk" / "SKILL.md") or ""
+    names = sorted(set(re.findall(r"mcp__([a-z0-9-]+)__sonore_", sk)))
+    return names[0] if len(names) == 1 else "sonore-sdk"
+
 def tool_dir(tools, name, url):
     """Each pinned download gets its own folder. An installed tool is never modified: macOS App
     Management refuses any change to a downloaded .app (even chmod), so re-extracting over it
@@ -1488,7 +1496,9 @@ def cmd_kit(a):
     if a.sub == "link":
         root = pl.parent
         mcp = json.loads(read(root / ".mcp.json") or "{}")
-        mcp.setdefault("mcpServers", {})["plugin-kit"] = {"command": "node", "args": [str(k / "framework" / "scripts" / "mcp-server.mjs")]}
+        servers = mcp.setdefault("mcpServers", {})
+        servers.pop("plugin-kit", None)                     # the name GSDF used before 2.1.1
+        servers[kit_mcp_name(k)] = {"command": "node", "args": [str(k / "framework" / "scripts" / "mcp-server.mjs")]}
         write(root / ".mcp.json", json.dumps(mcp, indent=2) + "\n")
         sk = root / ".claude" / "skills" / "sonore-sdk"
         if sk.is_symlink() or sk.exists():
@@ -1506,8 +1516,8 @@ def cmd_kit(a):
         v.setdefault("validate", "gsdf kit validate")
         save_config(pl, cfg)
         if cfg.get("core"): print("core %s at %s recorded" % (cfg["core"]["name"], cfg["core"]["commit"][:12] or "(uncommitted)"))
-        print("linked: .mcp.json → plugin-kit MCP, .claude/skills/sonore-sdk → kit skill, kit %s recorded.\n"
-              "CMake: set SONORE_SDK_SOURCE to the output of `gsdf kit path`." % info.get("commit", "?")[:12])
+        print("linked: .mcp.json → %s MCP, .claude/skills/sonore-sdk → kit skill, kit %s recorded.\n"
+              "CMake: set SONORE_SDK_SOURCE to the output of `gsdf kit path`." % (kit_mcp_name(k), info.get("commit", "?")[:12]))
         if not tool_path("pluginval") or not tool_path("clap-validator"): print("validators missing — run `gsdf kit tools` once")
         return
     if a.sub == "validate":

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GSDF 2.0 core tests. Each test covers a CLASS of bug from the 1.x log, not one example.
 Run: python3 -m unittest tests/test_core.py   (GSDF_CORPUS=<dir> adds the real-plan corpus test)"""
-import importlib.machinery, importlib.util, io, json, os, random, shlex, shutil, subprocess, sys, tempfile, unittest
+import importlib.machinery, importlib.util, io, json, os, random, re, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -502,8 +502,16 @@ class Kit(unittest.TestCase):
         t = Tree(order=["01"])
         try:
             g.save_config(t.pl, {"preset": "plugin", "verify": {"pluginval": {"skip": "old"}}})
+            g.write(t.root / ".mcp.json", json.dumps({"mcpServers": {"plugin-kit": {"command": "node"}, "other": {"command": "x"}}}))
             code, out = t.cli("kit", "link"); self.assertEqual(code, 0, out)
-            mcp = json.loads((t.root / ".mcp.json").read_text())["mcpServers"]["plugin-kit"]
+            # the server name is the one the kit's own skill tells Claude to look for
+            skill = (t.root / ".claude" / "skills" / "sonore-sdk" / "SKILL.md").read_text()
+            want = sorted(set(re.findall(r"mcp__([a-z0-9-]+)__sonore_", skill)))
+            self.assertEqual(len(want), 1, "the skill names one MCP server")
+            servers = json.loads((t.root / ".mcp.json").read_text())["mcpServers"]
+            self.assertIn(want[0], servers); self.assertNotIn("plugin-kit", servers, "old name removed on relink")
+            self.assertIn("other", servers, "someone else's server is kept")
+            mcp = servers[want[0]]
             self.assertTrue(Path(mcp["args"][0]).is_file(), "MCP server path must exist")
             self.assertTrue((t.root / ".claude" / "skills" / "sonore-sdk" / "SKILL.md").exists())
             cfg = g.config(t.pl)
