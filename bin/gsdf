@@ -1374,13 +1374,56 @@ def kit_root():
     raise GsdfError("plugin kit not found — reinstall GSDF (the kit ships with it)")
 def kit_info(k):
     return {l.split(":", 1)[0]: l.split(":", 1)[1].strip() for l in read(k / "framework" / "UPSTREAM").splitlines() if ":" in l}
-def tool_path(name):
-    b = kit_root() / "tools" / "bin"
+def tool_dir(tools, name, url):
+    """Each pinned download gets its own folder. An installed tool is never modified: macOS App
+    Management refuses any change to a downloaded .app (even chmod), so re-extracting over it
+    crashed `gsdf kit tools` with "Operation not permitted"."""
+    return Path(tools) / ("%s-%s" % (name, hashlib.sha1(url.encode()).hexdigest()[:10]))
+
+def find_program(folder, name):
     # Release archives lay files out differently (a .app, a binaries/ folder, a bare file), so
     # look for the program itself rather than guessing one layout per release.
-    if b.is_dir():
-        for c in sorted(b.rglob(name)) + sorted(b.rglob(name + ".exe")):
+    if Path(folder).is_dir():
+        for c in sorted(Path(folder).rglob(name)) + sorted(Path(folder).rglob(name + ".exe")):
             if c.is_file() and os.access(c, os.X_OK): return c
+    return None
+
+def install_tool(tools, name, url, fetch):
+    """Download `url` (via fetch() -> archive bytes) into its own folder under `tools`, or do
+    nothing if that pinned version is already there. Extracts into a temp folder first and moves
+    it into place in one rename, so a failed download never leaves a half tool behind."""
+    import zipfile, io, tarfile
+    dest = tool_dir(tools, name, url)
+    if find_program(dest, name): return dest, False
+    Path(tools).mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".%s-" % name, dir=str(tools)))
+    try:
+        z = zipfile.ZipFile(io.BytesIO(fetch(url)))
+        for m in z.infolist():
+            z.extract(m, tmp)
+            mode = (m.external_attr >> 16) & 0o777
+            if mode: os.chmod(tmp / m.filename, mode)
+        for inner in [tmp / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
+            with tarfile.open(inner) as tf: tf.extractall(tmp, filter="data")  # some releases zip a tarball
+            inner.unlink()
+        if platform_system() == "Darwin": subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(tmp)], capture_output=True)
+        if not find_program(tmp, name): raise GsdfError("%s: no %s program inside %s" % (name, name, url.rsplit("/", 1)[-1]))
+        if dest.exists(): shutil.rmtree(dest, ignore_errors=True)   # an earlier broken attempt
+        os.rename(tmp, dest)
+    finally:
+        if tmp.exists(): shutil.rmtree(tmp, ignore_errors=True)
+    return dest, True
+
+def platform_system():
+    import platform
+    return platform.system()
+
+def tool_path(name):
+    tools = kit_root() / "tools"
+    u = KIT_TOOLS.get((platform_system(), name))
+    for folder in ([tool_dir(tools, name, u)] if u else []) + [tools / "bin"]:   # bin/: installs before 2.1.1
+        c = find_program(folder, name)
+        if c: return c
     w = shutil.which(name)
     return Path(w) if w else None
 
@@ -1395,22 +1438,14 @@ def cmd_kit(a):
         return
     if a.sub == "path": return print(k / "framework" / "sdk")
     if a.sub == "tools":
-        import urllib.request, zipfile, io
-        b = k / "tools" / "bin"; b.mkdir(parents=True, exist_ok=True)
+        import urllib.request
+        def fetch(u):
+            with urllib.request.urlopen(u, timeout=120) as r: return r.read()
         for t in ("pluginval", "clap-validator"):
             u = KIT_TOOLS.get((platform.system(), t))
             if not u: print("%s: no pinned build for %s" % (t, platform.system())); continue
-            with urllib.request.urlopen(u, timeout=120) as r: z = zipfile.ZipFile(io.BytesIO(r.read()))
-            for m in z.infolist():
-                z.extract(m, b)
-                mode = (m.external_attr >> 16) & 0o777
-                if mode: os.chmod(b / m.filename, mode)
-            for inner in [b / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
-                import tarfile                                   # some releases zip a tarball
-                with tarfile.open(inner) as tf: tf.extractall(b, filter="data")
-                inner.unlink()
-            print("installed %s from %s" % (t, u.rsplit("/", 1)[-1]))
-        if platform.system() == "Darwin": subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(b)], capture_output=True)
+            where, fresh = install_tool(k / "tools", t, u, fetch)
+            print(("installed %s from %s" if fresh else "%s already installed (%s)") % (t, u.rsplit("/", 1)[-1]))
         for t in ("pluginval", "clap-validator"):
             if not tool_path(t): print("warning: %s not found after download" % t)
         return

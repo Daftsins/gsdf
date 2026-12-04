@@ -395,6 +395,38 @@ class Gates(unittest.TestCase):
                 self.assertEqual(r.returncode, want, cmd + "\n" + r.stderr)
         finally: busy.cleanup(); other.cleanup()
 
+    def test_kit_tools_never_modify_an_installed_tool(self):
+        """macOS App Management refuses any change to a downloaded .app, even chmod. Running
+        `gsdf kit tools` again must leave the installed tool alone, not re-extract over it."""
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            i = zipfile.ZipInfo("pluginval.app/Contents/MacOS/pluginval"); i.external_attr = 0o755 << 16
+            z.writestr(i, "#!/bin/sh\n")
+        url = "https://example.invalid/v1/pluginval_macOS.zip"
+        with tempfile.TemporaryDirectory() as t:
+            tools = Path(t) / "tools"
+            where, fresh = g.install_tool(tools, "pluginval", url, lambda u: buf.getvalue())
+            self.assertTrue(fresh and g.find_program(where, "pluginval"))
+            real_chmod, real_extract = os.chmod, zipfile.ZipFile.extract
+            def guarded(fn):
+                def inner(*a, **k):
+                    if str(where) in " ".join(str(x) for x in a): raise PermissionError(1, "Operation not permitted")
+                    return fn(*a, **k)
+                return inner
+            os.chmod = guarded(real_chmod); zipfile.ZipFile.extract = guarded(real_extract)
+            try:
+                again, fresh2 = g.install_tool(tools, "pluginval", url, lambda u: self.fail("must not download again"))
+            finally: os.chmod, zipfile.ZipFile.extract = real_chmod, real_extract
+            self.assertEqual((again, fresh2), (where, False))
+            # a new pinned version goes to its own folder, never over the old one
+            v2, f3 = g.install_tool(tools, "pluginval", url.replace("v1", "v2"), lambda u: buf.getvalue())
+            self.assertTrue(f3 and v2 != where and g.find_program(where, "pluginval"))
+            # a broken archive leaves nothing half-installed
+            with self.assertRaises(g.GsdfError):
+                g.install_tool(tools, "clap-validator", url.replace("pluginval", "cv"), lambda u: buf.getvalue())
+            self.assertEqual(sorted(p.name for p in tools.iterdir() if p.name.startswith(".")), [])
+
     def test_secret_guard(self):
         for path, bad in ((".env", True), ("a/.env.local", True), (".env.example", False), ("key.pem", True), ("README.md", False)):
             self.assertEqual(bool(g.hook_secret({"tool_name": "Read", "tool_input": {"file_path": path}})), bad, path)
