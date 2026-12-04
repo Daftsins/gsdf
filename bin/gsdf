@@ -1473,29 +1473,39 @@ def tool_dir(tools, name, url):
 def find_program(folder, name):
     # Release archives lay files out differently (a .app, a binaries/ folder, a bare file), so
     # look for the program itself rather than guessing one layout per release.
+    # Exact name only: a Mac disk ignores case, so rglob("cmake") also returns the GUI app's
+    # MacOS/CMake. A program in a bin/ folder wins over any other match.
     if Path(folder).is_dir():
-        for c in sorted(Path(folder).rglob(name)) + sorted(Path(folder).rglob(name + ".exe")):
-            if c.is_file() and os.access(c, os.X_OK): return c
+        hits = [c for c in Path(folder).rglob("*") if c.name in (name, name + ".exe") and c.is_file() and os.access(c, os.X_OK)]
+        hits.sort(key=lambda c: (c.parent.name != "bin", len(c.parts), str(c)))
+        if hits: return hits[0]
     return None
 
-def install_tool(tools, name, url, fetch):
+def install_tool(tools, name, url, fetch, sha256=None):
     """Download `url` (via fetch() -> archive bytes) into its own folder under `tools`, or do
     nothing if that pinned version is already there. Extracts into a temp folder first and moves
     it into place in one rename, so a failed download never leaves a half tool behind."""
     import zipfile, io, tarfile
     dest = tool_dir(tools, name, url)
     if find_program(dest, name): return dest, False
+    blob = fetch(url)
+    if sha256:
+        got = hashlib.sha256(blob).hexdigest()
+        if got != sha256: raise GsdfError("%s: checksum mismatch for %s (got %s, pinned %s) — refused" % (name, url.rsplit("/", 1)[-1], got[:16], sha256[:16]))
     Path(tools).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=".%s-" % name, dir=str(tools)))
     try:
-        z = zipfile.ZipFile(io.BytesIO(fetch(url)))
-        for m in z.infolist():
-            z.extract(m, tmp)
-            mode = (m.external_attr >> 16) & 0o777
-            if mode: os.chmod(tmp / m.filename, mode)
-        for inner in [tmp / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
-            with tarfile.open(inner) as tf: tf.extractall(tmp, filter="data")  # some releases zip a tarball
-            inner.unlink()
+        if url.endswith((".tar.gz", ".tgz")):
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf: tf.extractall(tmp, filter="data")
+        else:
+            z = zipfile.ZipFile(io.BytesIO(blob))
+            for m in z.infolist():
+                z.extract(m, tmp)
+                mode = (m.external_attr >> 16) & 0o777
+                if mode: os.chmod(tmp / m.filename, mode)
+            for inner in [tmp / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
+                with tarfile.open(inner) as tf: tf.extractall(tmp, filter="data")  # some releases zip a tarball
+                inner.unlink()
         if platform_system() == "Darwin": subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(tmp)], capture_output=True)
         if not find_program(tmp, name): raise GsdfError("%s: no %s program inside %s" % (name, name, url.rsplit("/", 1)[-1]))
         if dest.exists(): shutil.rmtree(dest, ignore_errors=True)   # an earlier broken attempt
@@ -1503,6 +1513,86 @@ def install_tool(tools, name, url, fetch):
     finally:
         if tmp.exists(): shutil.rmtree(tmp, ignore_errors=True)
     return dest, True
+
+# What a plugin build needs beyond Apple's developer tools, pinned like the SDK: exact official
+# builds, verified by their published SHA-256, used only when the Mac has no good-enough copy.
+TOOLCHAIN = {"Darwin": {
+    # Node.js 26.14.0 LTS "Lithium" (2026-11-30), runs the kit's lookup server (scripts/mcp-server.mjs).
+    # Digests: https://nodejs.org/dist/v26.14.0/SHASUMS256.txt
+    "node": [("arm64", "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz",
+              "1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe"),
+             ("x86_64", "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-x64.tar.gz",
+              "beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8")],
+    # CMake 4.5.1 (2026-11-19), universal (Apple Silicon + Intel), builds every plugin format.
+    # Digest: https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-SHA-256.txt
+    "cmake": [(None, "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-macos-universal.tar.gz",
+               "e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d")]}}
+CMAKE_MIN = (3, 21)          # the SDK's cmake_minimum_required (plugin-kit/framework/sdk/CMakeLists.txt)
+TOOL_LINKS = {"cmake": ("cmake", "ctest", "cpack"), "node": ("node",)}
+
+def cmake_version(path):
+    out = subprocess.run([str(path), "--version"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+def ensure_tool(name, tools, links, fetch, have=shutil.which, version=cmake_version, pins=None, machine=None, system=None):
+    """(program path, 'found' | 'ready' | 'installed'). A usable copy on PATH wins; otherwise the
+    pinned official build is installed once under `tools` and linked into `links` (beside gsdf)."""
+    import platform
+    system, machine = system or platform.system(), machine or platform.machine()
+    tools, links = Path(tools).resolve(), Path(links).resolve()   # links must hold absolute targets
+    on_path = have(name)
+    if on_path and (name != "cmake" or version(on_path) >= CMAKE_MIN): return Path(on_path), "found"
+    rows = (pins if pins is not None else TOOLCHAIN.get(system, {})).get(name, [])
+    row = next((r for r in rows if r[0] in (None, machine)), None)
+    if not row: raise GsdfError("%s: no pinned build for %s %s — install %s yourself" % (name, system, machine, name))
+    dest, fresh = install_tool(tools, name, row[1], fetch, sha256=row[2])
+    prog = find_program(dest, name)
+    Path(links).mkdir(parents=True, exist_ok=True)
+    for exe in TOOL_LINKS.get(name, (name,)):
+        src, ln = prog.parent / exe, Path(links) / exe
+        if not src.exists(): continue
+        if ln.is_symlink() or not ln.exists():
+            if ln.is_symlink(): ln.unlink()
+            ln.symlink_to(src)
+    return prog, ("installed" if fresh else "ready")
+
+def tool_links_dir():
+    """Where gsdf itself is on PATH (install.sh links it there), else ~/.local/bin."""
+    g = shutil.which("gsdf")
+    if g and Path(g).is_symlink(): return Path(g).parent
+    return Path.home() / ".local" / "bin"
+
+def ensure_xcode():
+    """Apple's developer tools (compiler, git) can only come from Apple's installer."""
+    import platform
+    if platform.system() != "Darwin": return
+    if subprocess.run(["xcode-select", "-p"], capture_output=True).returncode == 0: return
+    subprocess.Popen(["xcode-select", "--install"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    raise GsdfError("Apple's developer tools (compiler, git) are not installed. A window from Apple has opened: "
+                    "click Install, wait until it finishes, then run this again.")
+
+def kit_setup(k, quiet=False):
+    """Everything a plugin build needs, set up once: Apple's tools, CMake, Node, the validators.
+    Returns {name: program path}."""
+    import urllib.request, platform
+    def fetch(u):
+        if not quiet: print("downloading %s …" % u.rsplit("/", 1)[-1])
+        with urllib.request.urlopen(u, timeout=300) as r: return r.read()
+    ensure_xcode()
+    got = {}
+    for name in ("cmake", "node"):
+        prog, how = ensure_tool(name, Path(k) / "tools", tool_links_dir(), fetch)
+        got[name] = prog
+        if not quiet or how == "installed": print("%-15s %s (%s)" % (name, prog, how))
+    for t in ("pluginval", "clap-validator"):      # validators: pinned release archives (KIT_TOOLS)
+        u = KIT_TOOLS.get((platform.system(), t))
+        if not u:
+            if not quiet: print("%-15s no pinned build for %s" % (t, platform.system()))
+            continue
+        where, fresh = install_tool(Path(k) / "tools", t, u, fetch)
+        if not quiet or fresh: print("%-15s %s (%s)" % (t, tool_path(t) or where, "installed" if fresh else "ready"))
+    return got
 
 def platform_system():
     import platform
@@ -1529,16 +1619,7 @@ def cmd_kit(a):
         return
     if a.sub == "path": return print(k / "framework" / "sdk")
     if a.sub == "tools":
-        import urllib.request
-        def fetch(u):
-            with urllib.request.urlopen(u, timeout=120) as r: return r.read()
-        for t in ("pluginval", "clap-validator"):
-            u = KIT_TOOLS.get((platform.system(), t))
-            if not u: print("%s: no pinned build for %s" % (t, platform.system())); continue
-            where, fresh = install_tool(k / "tools", t, u, fetch)
-            print(("installed %s from %s" if fresh else "%s already installed (%s)") % (t, u.rsplit("/", 1)[-1]))
-        for t in ("pluginval", "clap-validator"):
-            if not tool_path(t): print("warning: %s not found after download" % t)
+        kit_setup(k)
         return
     if a.sub == "new":
         d = Path(a.dir or slug(" ".join(a.name)).replace("-", "")).resolve()
@@ -1546,7 +1627,8 @@ def cmd_kit(a):
         # So generate beside it and move the files in, never overwriting anything.
         merge_into = d if d.exists() and any(d.iterdir()) else None
         out = Path(tempfile.mkdtemp(prefix="gsdf-kitnew-")) / "p" if merge_into else d
-        args = ["cmake", "-DNAME=%s" % " ".join(a.name), "-DDIR=%s" % out, "-DSDK=%s" % (k / "framework" / "sdk"), "-DTYPE=%s" % ("instrument" if a.instrument else "effect")]
+        cm = kit_setup(k, quiet=True)["cmake"]
+        args = [str(cm), "-DNAME=%s" % " ".join(a.name), "-DDIR=%s" % out, "-DSDK=%s" % (k / "framework" / "sdk"), "-DTYPE=%s" % ("instrument" if a.instrument else "effect")]
         if a.vendor: args.append("-DVENDOR=%s" % a.vendor)
         r = subprocess.run(args + ["-P", str(k / "framework" / "sdk" / "cmake" / "sonore_new_plugin.cmake")], capture_output=True, text=True)
         if r.returncode: raise GsdfError("generator failed:\n" + tail(r.stdout + r.stderr, 15))
@@ -1577,11 +1659,12 @@ def cmd_kit(a):
         return print("installed %d plugin bundle(s) into the system plug-in folders" % n)
     pl = need()
     if a.sub == "link":
+        got = kit_setup(k, quiet=True)
         root = pl.parent
         mcp = json.loads(read(root / ".mcp.json") or "{}")
         servers = mcp.setdefault("mcpServers", {})
         servers.pop("plugin-kit", None)                     # the name GSDF used before 2.1.1
-        servers[kit_mcp_name(k)] = {"command": "node", "args": [str(k / "framework" / "scripts" / "mcp-server.mjs")]}
+        servers[kit_mcp_name(k)] = {"command": str(got["node"]), "args": [str(k / "framework" / "scripts" / "mcp-server.mjs")]}
         write(root / ".mcp.json", json.dumps(mcp, indent=2) + "\n")
         sk = root / ".claude" / "skills" / "sonore-sdk"
         if sk.is_symlink() or sk.exists():

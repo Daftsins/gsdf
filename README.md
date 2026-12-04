@@ -22,7 +22,10 @@ curl -fsSL https://raw.githubusercontent.com/Daftsins/gsdf/main/install.sh | bas
 
 That installs GSDF for every project **and the plugin kit** (below), including the plugin
 validators. Needs macOS or Linux with `git` and `python3` (on a Mac: `xcode-select --install`);
-plugin projects also need CMake and Node. Restart Claude Code, then `/gsdf:help`.
+plugin projects set up the rest themselves: the first `gsdf kit new` or `gsdf kit link` installs
+pinned, checksum-verified CMake and Node into GSDF's own folder when the Mac has none (no Homebrew,
+no admin password) and opens Apple's installer if its developer tools are missing. Restart Claude
+Code, then `/gsdf:help`.
 
 Already cloned it? `./install.sh --global`. Staying current: `gsdf update` (the status line shows
 an arrow when a release is out).

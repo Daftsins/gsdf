@@ -601,6 +601,60 @@ class Kit(unittest.TestCase):
             if shutil.which("node"): self.assertIn("lookup server", r.stdout)
         finally: t.cleanup()
 
+    def test_toolchain_sets_itself_up(self):
+        """A fresh Mac has no CMake and no Node. The kit installs the pinned official builds,
+        verified by SHA-256, into its own folder and links them beside gsdf; a good-enough tool
+        already on PATH is left alone; a wrong checksum is refused and leaves nothing behind."""
+        import hashlib, tarfile
+        def tgz(files):
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w:gz") as tf:
+                for name, body in files:
+                    i = tarfile.TarInfo(name); data = body.encode(); i.size = len(data); i.mode = 0o755
+                    tf.addfile(i, io.BytesIO(data))
+            return b.getvalue()
+        node = tgz([("node-v9-darwin-arm64/bin/node", "#!/bin/sh\necho v9\n")])
+        cmake = tgz([("cmake-9-macos-universal/CMake.app/Contents/MacOS/CMake", "#!/bin/sh\necho the gui\n"),  # same name on a case-blind disk
+                     ("cmake-9-macos-universal/CMake.app/Contents/bin/cmake", "#!/bin/sh\necho cmake version 9.0.0\n"),
+                     ("cmake-9-macos-universal/CMake.app/Contents/bin/ctest", "#!/bin/sh\n")])
+        sha = lambda b: hashlib.sha256(b).hexdigest()
+        pins = {"node": [("arm64", "https://x.invalid/node-v9-darwin-arm64.tar.gz", sha(node))],
+                "cmake": [(None, "https://x.invalid/cmake-9-macos-universal.tar.gz", sha(cmake))]}
+        blobs = {pins["node"][0][1]: node, pins["cmake"][0][1]: cmake}
+        with tempfile.TemporaryDirectory() as t:
+            tools, links = Path(t) / "tools", Path(t) / "bin"; links.mkdir()
+            kw = dict(pins=pins, machine="arm64", system="Darwin")
+            path, how = g.ensure_tool("node", tools, links, blobs.__getitem__, have=lambda n: None, **kw)
+            self.assertEqual(how, "installed"); self.assertTrue((links / "node").resolve().samefile(path))
+            path2, how2 = g.ensure_tool("node", tools, links, lambda u: self.fail("no second download"), have=lambda n: None, **kw)
+            self.assertEqual((path2, how2), (path, "ready"))
+            # a usable tool on PATH wins; nothing is downloaded or linked
+            p3, how3 = g.ensure_tool("node", Path(t) / "t2", Path(t) / "b2", lambda u: self.fail("download"), have=lambda n: "/usr/local/bin/node", **kw)
+            self.assertEqual((str(p3), how3), ("/usr/local/bin/node", "found"))
+            # CMake older than the SDK's minimum is replaced by the pinned one
+            p4, how4 = g.ensure_tool("cmake", tools, links, blobs.__getitem__, have=lambda n: "/old/cmake", version=lambda p: (3, 16), **kw)
+            self.assertEqual(how4, "installed"); self.assertTrue((links / "cmake").exists() and (links / "ctest").exists())
+            self.assertEqual((links / "cmake").resolve().parent.name, "bin", "the command-line cmake, not the GUI app")
+            p5, how5 = g.ensure_tool("cmake", Path(t) / "t3", Path(t) / "b3", lambda u: self.fail("download"), have=lambda n: "/new/cmake", version=lambda p: (4, 3), **kw)
+            self.assertEqual(how5, "found")
+            # relative folders still give working links (targets are absolute)
+            cwd = os.getcwd(); os.chdir(t)
+            try:
+                g.ensure_tool("node", "rel-tools", "rel-bin", blobs.__getitem__, have=lambda n: None, **kw)
+                self.assertTrue(os.access(Path("rel-bin") / "node", os.X_OK), "link must resolve")
+            finally: os.chdir(cwd)
+            # a download that does not match its pinned checksum is refused, nothing left behind
+            bad = {"node": [("arm64", "https://x.invalid/evil.tar.gz", "0" * 64)]}
+            with self.assertRaises(g.GsdfError) as e:
+                g.ensure_tool("node", Path(t) / "t4", Path(t) / "b4", lambda u: node, have=lambda n: None, pins=bad, machine="arm64", system="Darwin")
+            self.assertIn("checksum", str(e.exception))
+            self.assertFalse((Path(t) / "t4").exists() and any((Path(t) / "t4").iterdir()))
+        # the real pins are official, exact and fingerprinted
+        for name, rows in g.TOOLCHAIN["Darwin"].items():
+            for arch, url, digest in rows:
+                self.assertRegex(url, r"^https://(nodejs\.org/dist|github\.com/Kitware/CMake/releases/download)/")
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
     def test_builders_may_use_the_kit_lookup_server(self):
         name = g.kit_mcp_name(ROOT / "plugin-kit")
         for agent in ("gsdf-executor", "gsdf-planner"):
