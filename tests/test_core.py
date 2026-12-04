@@ -560,6 +560,31 @@ class Restructure(unittest.TestCase):
 
 
 class Kit(unittest.TestCase):
+    def test_lint_requires_the_kit_skill_for_sdk_code(self):
+        """In a kit-linked project, a plan that writes C++/CMake must point its builder at the
+        kit's own skill (rules + every SDK name looked up), never leave it to luck."""
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"verify": {}, "kit": {"upstream": "x", "sdk": "gsdf kit path"}})
+            for f, mention, want in [("src/dsp.cpp", "", 1), ("CMakeLists.txt", "", 1), ("include/x.h", "", 1),
+                                     ("src/dsp.cpp", "Follow the `sonore-sdk` skill.", 0), ("ui/app.js", "", 0)]:
+                b = PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", f + "</files>").replace("## Try it", mention + "\n\n## Try it")
+                t.plan("01", "01", body=b)
+                code, out = t.cli("lint", "01")
+                self.assertEqual(code, want, "%s %r\n%s" % (f, mention, out))
+                if want: self.assertIn("sonore-sdk", out)
+            g.save_config(t.pl, {"verify": {}})
+            t.plan("01", "01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", "src/dsp.cpp</files>"))
+            self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no kit rule")
+        finally: t.cleanup()
+
+    def test_builders_may_use_the_kit_lookup_server(self):
+        name = g.kit_mcp_name(ROOT / "plugin-kit")
+        for agent in ("gsdf-executor", "gsdf-planner"):
+            fm = (ROOT / ".claude" / "agents" / (agent + ".md")).read_text().split("---")[1]
+            tools = re.search(r"^tools:(.*)$", fm, re.M).group(1)
+            self.assertIn("mcp__%s__*" % name, tools, agent)
+
     def test_link_wires_one_project_only(self):
         t = Tree(order=["01"])
         try:

@@ -516,6 +516,10 @@ def cmd_conflicts(pl, p):
     print("no same-wave conflicts in phase %s" % p.id)
 
 BUILD_CMD = re.compile(r"cmake\s+(--build|-B)|npm\s+(run\s+(build|dev)|install|ci)\b|xcodebuild|msbuild|\bmake\s+(-j|all|install)", re.I)
+KIT_SKILL = "sonore-sdk"     # the kit's own skill: its rules and the SDK lookup every builder follows
+KIT_SKILL_RE = re.compile(r"\b%s\b" % re.escape(KIT_SKILL))
+SDK_CODE = re.compile(r"(\.(c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|inl|cmake)|(^|/)CMakeLists\.txt)$", re.I)
+
 def cmd_lint(pl, p):
     """The gates a plan must pass before an executor sees it. Executed plans are history."""
     allph = {x.id: x for x in phases(pl)}
@@ -526,6 +530,7 @@ def cmd_lint(pl, p):
     try: waves(pls)
     except GsdfError as e: bad.append("%s: %s" % (p.id, e))
     budget = 120000
+    kit = bool(config(pl).get("kit"))
     todo = [x for x in pls if not x.has_summary]
     for x in todo:
         n = "%s-%s" % (p.id, x.id)
@@ -555,6 +560,10 @@ def cmd_lint(pl, p):
                 if kind != "shell" or not cmd: continue
                 r = subprocess.run(["bash", "-n", "-c", cmd], capture_output=True, text=True)
                 if r.returncode: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (r.stderr.strip().splitlines() or ["?"])[-1]))
+        if kit and not KIT_SKILL_RE.search(x.body) and any(SDK_CODE.search(f) for f in x.files):
+            bad.append("%s: writes SDK code (%s) but never points its builder at the kit's `%s` skill — add to its tasks: "
+                       "follow the `%s` skill (.claude/skills/%s/SKILL.md) and look up every SDK name with its MCP tools or llms-full.txt"
+                       % (n, next(f for f in x.files if SDK_CODE.search(f)), KIT_SKILL, KIT_SKILL, KIT_SKILL))
         ti = section(x.body, "Try it")
         if not ti: bad.append("%s: no '## Try it' — the user cannot see the result" % n)
         elif BUILD_CMD.search(ti): bad.append("%s: '## Try it' tells the user to build — `gsdf rebuild` does that" % n)

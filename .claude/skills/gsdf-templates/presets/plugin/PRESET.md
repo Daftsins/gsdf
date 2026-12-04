@@ -8,3 +8,5 @@ this order: build → ctest (offline render: no NaN/silence; audio-thread alloca
 `gsdf kit validate` (clap-validator, pluginval --strictness-level 10, auval on macOS). When the
 plugin models or matches another device, add reference measurements (transfer function, harmonic
 sweep, step response) as verify steps.
+
+**The kit's own help is the source for every SDK name.** `gsdf kit link` puts the kit's `sonore-sdk` skill in `.claude/skills/` and its lookup server in `.mcp.json` (restart Claude Code once after linking). Every task that writes C++ or CMake follows that skill and looks names up with `mcp__sonore-sdk__*`, or in the kit's `llms-full.txt` (beside `gsdf kit path`) when the server is not connected; `gsdf lint` refuses a plan that skips it.

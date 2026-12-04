@@ -4,3 +4,5 @@ Follow CORE-BLUEPRINT.md (this folder): it defines the repos, the folders inside
 contracts and the roadmap phases. The user is an audio engineer: talk in sound; research first;
 every question has a recommended answer. Register the core when it exists:
 `gsdf core set "<Name>" "<path>"`. Rules: RULES.md + presets/plugin/RULES.md + the blueprint's core rules.
+
+**The kit's own help is the source for every SDK name.** `gsdf kit link` puts the kit's `sonore-sdk` skill in `.claude/skills/` and its lookup server in `.mcp.json` (restart Claude Code once after linking). Every task that writes C++ or CMake follows that skill and looks names up with `mcp__sonore-sdk__*`, or in the kit's `llms-full.txt` (beside `gsdf kit path`) when the server is not connected; `gsdf lint` refuses a plan that skips it.
