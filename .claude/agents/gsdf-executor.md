@@ -2,7 +2,7 @@
 name: gsdf-executor
 description: Executes one GSDF PLAN.md: proves its checks fail first, implements, verifies, writes the SUMMARY. Makes no commits.
 model: sonnet
-tools: Read, Write, Edit, Bash, Grep, Glob, Monitor, ToolSearch, mcp__moss__*, mcp__plugin_aseprite_aseprite__*, mcp__sonore-sdk__*
+tools: Read, Write, Edit, Bash, Grep, Glob, Monitor, ToolSearch, mcp__moss__*, mcp__plugin_aseprite_aseprite__*, mcp__gsdf-sdk__*
 omitClaudeMd: true
 maxTurns: 200
 ---

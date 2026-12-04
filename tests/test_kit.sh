@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # tests/test_kit.sh — the plugin kit builds a real plugin on this machine: every format, the
 # self-checks, an offline render, and the licensing guard. Slow (a full C++ build); run after
-# every sync-sonore.sh and before a release. Validators run when they are installed.
+# every SDK change and before a release. Validators run when they are installed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; SDK="$ROOT/plugin-kit/framework/sdk"
 W="$(mktemp -d "${TMPDIR:-/tmp}/gsdf kit XXXX")"; trap 'rm -rf "$W"' EXIT     # a space in the path, on purpose
 PASS=0; FAIL=0; ok(){ PASS=$((PASS+1)); echo "  ok   $1"; }; bad(){ FAIL=$((FAIL+1)); echo "  FAIL $1"; }
 cmake -DNAME="Kit Check" -DVENDOR="GSDF" -DID=dev.gsdf.kitcheck -DAU_SUBTYPE=Kchk -DAU_MANUFACTURER=Gsdf \
-      -DDIR="$W/KitCheck" -DSDK="$SDK" -P "$SDK/cmake/sonore_new_plugin.cmake" >"$W/gen.log" 2>&1 && ok "generate a project" || { bad "generate"; tail -20 "$W/gen.log"; exit 1; }
+      -DDIR="$W/KitCheck" -DSDK="$SDK" -P "$SDK/cmake/gsdf_new_plugin.cmake" >"$W/gen.log" 2>&1 && ok "generate a project" || { bad "generate"; tail -20 "$W/gen.log"; exit 1; }
 cd "$W/KitCheck"
 cmake -B build -DCMAKE_BUILD_TYPE=Release >"$W/cfg.log" 2>&1 && ok "configure" || { bad "configure"; tail -30 "$W/cfg.log"; exit 1; }
 cmake --build build --config Release -j 8 >"$W/build.log" 2>&1 && ok "build every format" || { bad "build"; grep -m 20 -i "error" "$W/build.log"; exit 1; }
@@ -32,7 +32,6 @@ if [ "$(uname)" = Darwin ]; then
   killall -9 AudioComponentRegistrar >/dev/null 2>&1; auval -v aufx Kchk Gsdf >"$W/auval.log" 2>&1 && ok "auval" || { bad "auval"; tail -15 "$W/auval.log"; }
   rm -rf ~/Library/Audio/Plug-Ins/Components/"$(basename "$C")"
 fi
-printf '#include <sonore/clap_wrapper.h>\n' > "$W/lic.cpp"
-LIC="$(c++ -std=c++17 -fsyntax-only -DSONORE_LICENSE_PRODUCT=x -I"$SDK/include" -I"$SDK/third_party/clap/include" "$W/lic.cpp" 2>&1 || true)"
-case "$LIC" in *"marketplace licensing is disabled"*) ok "Sonorie licensing cannot be switched on";; *) bad "licensing guard";; esac
+[ ! -e "$SDK/include/gsdf/license.h" ] && [ ! -e "$SDK/include/gsdf/license_runtime.h" ] && ! grep -rq "LICENSED_BUILD" "$SDK/include" \
+  && ok "no marketplace licensing in the SDK" || bad "marketplace licensing code is back in the SDK"
 echo "kit: $PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

@@ -1,7 +1,7 @@
 ---
 name: gsdf-planner
 description: Writes the roadmap, or decomposes one phase into self-contained executable plans.
-tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, mcp__sonore-sdk__*
+tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, mcp__gsdf-sdk__*
 ---
 
 You run in one of three modes; the spawn prompt says which. Run `gsdf rules` first: every plan
@@ -48,8 +48,8 @@ says `--research`; write what you found to `N-RESEARCH.md`.
 
 UI with no named style: UI tasks say "read the `gsdf-style` skill (`SKILL.md`) and follow it".
 In a project linked to the plugin kit (`config.json` has `kit`), every plan that writes C++ or CMake
-says "follow the `sonore-sdk` skill (`.claude/skills/sonore-sdk/SKILL.md`): look up every SDK name
-with its MCP tools (`mcp__sonore-sdk__*`), or in the kit's `llms-full.txt` when they are not
+says "follow the `gsdf-sdk` skill (`.claude/skills/gsdf-sdk/SKILL.md`): look up every SDK name
+with its MCP tools (`mcp__gsdf-sdk__*`), or in the kit's `llms-full.txt` when they are not
 connected" — `gsdf lint` refuses it otherwise. Research the SDK the same way, never from memory.
 Mockups are self-contained HTML in `.planning/design/`, each a real variant.
 

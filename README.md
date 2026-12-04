@@ -54,11 +54,12 @@ recommendation" is always a safe answer. GSDF researches **before** it asks.
 Plugins are GSDF's main focus, so the kit to build them ships with GSDF — no paid framework, and no
 dependence on any outside website staying up.
 
-- **A pinned copy of the [Sonore SDK](https://github.com/SonorieAI/sonore-sdk)** (Apache-2.0, free at
-  any revenue): one `src/plugin.cpp` builds **CLAP, VST3, AU, AUv3, LV2 and a standalone app**, with
-  a large DSP library and a WebView or native UI. GSDF carries its own copy, patched (Sonorie's
-  marketplace licensing can't be switched on) and updated only on purpose, after every format
-  builds and validates on a real machine (`plugin-kit/`, `tests/test_kit.sh`).
+- **The GSDF SDK**, GSDF's own plugin framework (Apache-2.0, free at any revenue), derived from the
+  [Sonore SDK](https://github.com/SonorieAI/sonore-sdk) by Sonorie: one `src/plugin.cpp` builds
+  **CLAP, VST3, AU, AUv3, LV2 and a standalone app**, with a large DSP library and a WebView or
+  native UI. We own it outright: every fix lands here and reaches every plugin with `gsdf update`,
+  after every format builds and validates on a real machine (`plugin-kit/`, `tests/test_sdk.sh`,
+  `tests/test_kit.sh`).
 - **Validators** — clap-validator, pluginval at strictness 10, and auval on macOS — run as one
   verify step: `gsdf kit validate`.
 - **Dormant until needed**: app, website and other projects carry none of it. In a plugin project,

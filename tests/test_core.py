@@ -585,14 +585,14 @@ class Kit(unittest.TestCase):
         kit's own skill (rules + every SDK name looked up), never leave it to luck."""
         t = Tree(order=["01"])
         try:
-            g.save_config(t.pl, {"verify": {}, "kit": {"upstream": "x", "sdk": "gsdf kit path"}})
+            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
             for f, mention, want in [("src/dsp.cpp", "", 1), ("CMakeLists.txt", "", 1), ("include/x.h", "", 1),
-                                     ("src/dsp.cpp", "Follow the `sonore-sdk` skill.", 0), ("ui/app.js", "", 0)]:
+                                     ("src/dsp.cpp", "Follow the `gsdf-sdk` skill.", 0), ("ui/app.js", "", 0)]:
                 b = PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", f + "</files>").replace("## Try it", mention + "\n\n## Try it")
                 t.plan("01", "01", body=b)
                 code, out = t.cli("lint", "01")
                 self.assertEqual(code, want, "%s %r\n%s" % (f, mention, out))
-                if want: self.assertIn("sonore-sdk", out)
+                if want: self.assertIn("gsdf-sdk", out)
             g.save_config(t.pl, {"verify": {}})
             t.plan("01", "01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", "src/dsp.cpp</files>"))
             self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no kit rule")
@@ -600,7 +600,7 @@ class Kit(unittest.TestCase):
 
     def test_kit_help_is_offline_and_pinned(self):
         """The kit's skill, llms files and lookup server work without the internet and describe
-        the pinned version: no link may lead to the SDK's live repo (its latest code, not ours)."""
+        this SDK: no link may lead to the Sonore repo it was derived from (other code, not ours)."""
         fw = ROOT / "plugin-kit" / "framework"
         live = re.compile(r"github\.com/SonorieAI/sonore-sdk(?!/(blob|tree)/[0-9a-f]{40}/)")
         texts = [fw / "llms.txt", fw / "llms-full.txt"] + sorted((fw / "skills").rglob("*.md"))
@@ -708,21 +708,22 @@ class Kit(unittest.TestCase):
         t = Tree(order=["01"])
         try:
             g.save_config(t.pl, {"preset": "plugin", "verify": {"pluginval": {"skip": "old"}}})
-            g.write(t.root / ".mcp.json", json.dumps({"mcpServers": {"plugin-kit": {"command": "node"}, "other": {"command": "x"}}}))
+            g.write(t.root / ".mcp.json", json.dumps({"mcpServers": {"plugin-kit": {"command": "node"}, "sonore-sdk": {"command": "node"}, "other": {"command": "x"}}}))
             code, out = t.cli("kit", "link"); self.assertEqual(code, 0, out)
             # the server name is the one the kit's own skill tells Claude to look for
-            skill = (t.root / ".claude" / "skills" / "sonore-sdk" / "SKILL.md").read_text()
-            want = sorted(set(re.findall(r"mcp__([a-z0-9-]+)__sonore_", skill)))
+            skill = (t.root / ".claude" / "skills" / "gsdf-sdk" / "SKILL.md").read_text()
+            want = sorted(set(re.findall(r"mcp__([a-z0-9-]+)__gsdf_", skill)))
             self.assertEqual(len(want), 1, "the skill names one MCP server")
             servers = json.loads((t.root / ".mcp.json").read_text())["mcpServers"]
             self.assertIn(want[0], servers); self.assertNotIn("plugin-kit", servers, "old name removed on relink")
+            self.assertNotIn("sonore-sdk", servers, "the name before the GSDF SDK is removed on relink")
             self.assertIn("other", servers, "someone else's server is kept")
             mcp = servers[want[0]]
             self.assertTrue(Path(mcp["args"][0]).is_file(), "MCP server path must exist")
-            self.assertTrue((t.root / ".claude" / "skills" / "sonore-sdk" / "SKILL.md").exists())
+            self.assertTrue((t.root / ".claude" / "skills" / "gsdf-sdk" / "SKILL.md").exists())
             cfg = g.config(t.pl)
             self.assertEqual(cfg["verify"]["validate"], "gsdf kit validate"); self.assertNotIn("pluginval", cfg["verify"])
-            self.assertTrue(cfg["kit"]["upstream"])
+            self.assertRegex(cfg["kit"]["sdk_version"], r"^\d+\.\d+\.\d+$")
             self.assertEqual(t.cli("kit", "link")[0], 0, "linking twice is fine")
         finally: t.cleanup()
 
@@ -741,9 +742,21 @@ class Kit(unittest.TestCase):
             else: os.environ["GSDF_CORE_FILE"] = old
             shutil.rmtree(core, ignore_errors=True); t.cleanup()
 
-    def test_licensing_patch_present(self):
-        h = (g.kit_root() / "framework" / "sdk" / "include" / "sonore" / "clap_wrapper.h").read_text()
-        self.assertIn("marketplace licensing is disabled", h)
+    def test_no_marketplace_licensing(self):
+        inc = g.kit_root() / "framework" / "sdk" / "include" / "gsdf"
+        self.assertFalse((inc / "license.h").exists() or (inc / "license_runtime.h").exists())
+        self.assertNotIn("LICENSED_BUILD", (inc / "clap_wrapper.h").read_text())
+
+    def test_sdk_is_ours_and_credits_its_origin(self):
+        """Renamed throughout (Apache-2.0 s.6: no Sonore/Sonorie name on the product), with the
+        credit kept where the licence requires it (NOTICE, s.4(d))."""
+        fw = ROOT / "plugin-kit" / "framework"
+        credit = {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ORIGIN", "sonore-history.md", "README.md", "CHANGELOG.md"}
+        hits = [str(f.relative_to(fw)) for f in fw.rglob("*") if f.is_file() and "third_party" not in f.parts
+                and f.name not in credit and re.search(r"(?i)sonor", f.read_text(errors="ignore"))]
+        self.assertEqual(hits, [], "Sonore/Sonorie names left in: %s" % hits[:5])
+        self.assertIn("Sonorie", (fw / "NOTICE").read_text())
+        self.assertFalse((fw / "sdk" / "include" / "sonore").exists())
 
 
 if __name__ == "__main__":

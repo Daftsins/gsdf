@@ -55,12 +55,12 @@ done
 cp "$SRC/bin/gsdf" "$DEST/bin/gsdf"
 chmod +x "$DEST/bin/gsdf"
 
-# --- plugin kit: GSDF's pinned copy of the Sonore SDK. Dormant until `gsdf kit link` in a plugin
+# --- plugin kit: the GSDF SDK (derived from the Sonore SDK). Dormant until `gsdf kit link` in a plugin
 # project, so other projects carry none of it. Downloaded validators survive a reinstall.
 mkdir -p "$DEST/gsdf/plugin-kit"
 rm -rf "$DEST/gsdf/plugin-kit/framework"
 cp -R "$SRC/plugin-kit/framework" "$DEST/gsdf/plugin-kit/framework"
-echo "  plugin kit: $(sed -n 's/^commit: //p' "$SRC/plugin-kit/framework/UPSTREAM" | cut -c1-12) (Sonore SDK, modified, Apache-2.0)"
+echo "  plugin kit: GSDF SDK $(sed -n 's/^#define GSDF_SDK_VERSION_STRING "\(.*\)"/\1/p' "$SRC/plugin-kit/framework/sdk/include/gsdf/version.h") (Apache-2.0, derived from the Sonore SDK)"
 if [ "${GSDF_SKIP_TOOLS:-0}" != 1 ]; then
   "$DEST/bin/gsdf" kit tools >/dev/null 2>&1 && echo "  plugin validators: pluginval, clap-validator" \
     || echo "  plugin validators: download failed — run 'gsdf kit tools' later"
