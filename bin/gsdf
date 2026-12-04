@@ -78,12 +78,23 @@ def need():
 
 @contextmanager
 def locked(pl):
-    """Serialise read-modify-write on .planning/: agents fire parallel Bash calls."""
+    """Serialise read-modify-write on .planning/: agents fire parallel Bash calls.
+    A gsdf started BY the lock holder (a plan check, verify step or rebuild that calls gsdf)
+    runs while its parent waits for it, so it already has the lock: it inherits it through
+    GSDF_LOCK_HELD instead of waiting on its own parent forever (that deadlocked `gsdf red`)."""
     k = hashlib.sha1(str(Path(pl).resolve()).encode()).hexdigest()[:16]
-    f = open(Path(tempfile.gettempdir()) / ("gsdf-%s.lock" % k), "w")
+    path = str(Path(tempfile.gettempdir()) / ("gsdf-%s.lock" % k))
+    held = os.environ.get("GSDF_LOCK_HELD", "")
+    if path in held.split(os.pathsep):
+        yield; return
+    f = open(path, "w")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX); yield
+        fcntl.flock(f, fcntl.LOCK_EX)
+        os.environ["GSDF_LOCK_HELD"] = os.pathsep.join([x for x in (held, path) if x])
+        yield
     finally:
+        if held: os.environ["GSDF_LOCK_HELD"] = held
+        else: os.environ.pop("GSDF_LOCK_HELD", None)
         try: fcntl.flock(f, fcntl.LOCK_UN)
         finally: f.close()
 

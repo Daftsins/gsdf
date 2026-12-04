@@ -427,6 +427,26 @@ class Gates(unittest.TestCase):
                 g.install_tool(tools, "clap-validator", url.replace("pluginval", "cv"), lambda u: buf.getvalue())
             self.assertEqual(sorted(p.name for p in tools.iterdir() if p.name.startswith(".")), [])
 
+    def test_nested_gsdf_in_a_check_does_not_deadlock(self):
+        """A plan check that calls gsdf (e.g. `gsdf rebuild && gsdf kit validate`) runs inside a
+        gsdf that holds the project lock; the inner gsdf must not wait on its own parent."""
+        t = Tree(order=["01"])
+        try:
+            inner = "%s %s state >/dev/null && false" % (shlex.quote(sys.executable), shlex.quote(str(BIN)))
+            t.plan("01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("<verify>test -f src/01_01.txt</verify>", "<verify>%s</verify>" % inner))
+            env = dict(os.environ, GSDF_BUGLOG=str(t.root / "b.jsonl"))
+            try:
+                r = subprocess.run([sys.executable, str(BIN), "red", "01-01"], cwd=t.root, capture_output=True, text=True, env=env, timeout=30)
+            except subprocess.TimeoutExpired:
+                self.fail("gsdf red deadlocked on a check that calls gsdf")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("fails before the work", r.stdout)
+            g.save_config(t.pl, {"verify": {"inner": "%s %s check" % (shlex.quote(sys.executable), shlex.quote(str(BIN)))}})
+            try:
+                r = subprocess.run([sys.executable, str(BIN), "verify", "01"], cwd=t.root, capture_output=True, text=True, env=env, timeout=30)
+            except subprocess.TimeoutExpired:
+                self.fail("gsdf verify deadlocked on a step that calls gsdf")
+        finally: t.cleanup()
+
     def test_secret_guard(self):
         for path, bad in ((".env", True), ("a/.env.local", True), (".env.example", False), ("key.pem", True), ("README.md", False)):
             self.assertEqual(bool(g.hook_secret({"tool_name": "Read", "tool_input": {"file_path": path}})), bad, path)
