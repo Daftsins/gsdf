@@ -245,6 +245,35 @@ def needs_migrate(pl):
 
 VERB = {"unplanned": "plan", "planned": "execute", "executing": "execute", "blocked": "blocked", "executed": "iterate"}
 
+WAITS_RE = re.compile(r"^\*\*Waits for\*\*:?\s*(.+)$", re.M | re.I)
+
+def waits_of(pl, p):
+    """[(project root, phase id text)] from a phase's `**Waits for**: <path> <id>[, <path> <id>]`.
+    The path is relative to this project's root (the folder holding .planning/)."""
+    out = []
+    for m in WAITS_RE.finditer(p.entry.text if p.entry else ""):
+        for part in [x.strip() for x in m.group(1).split(",") if x.strip()]:
+            w = part.rsplit(None, 1)
+            out.append(((pl.parent / os.path.expanduser(w[0].strip("`"))).resolve() if len(w) == 2 else None, w[-1].strip("`")))
+    return out
+
+def wait_problems(pl, p):
+    """Why a phase's waits are not met yet ([] = free to start), or a structural error."""
+    out = []
+    for root, pid in waits_of(pl, p):
+        if root is None: out.append("phase %s: `Waits for` needs `<project path> <phase id>`" % p.id); continue
+        opl = root / ".planning"
+        if not opl.is_dir(): out.append("phase %s waits for %s, which has no .planning/" % (p.id, root)); continue
+        q = try_pid(pid)
+        other = next((x for x in phases(opl) if q and x.id == q), None)
+        if not other: out.append("phase %s waits for phase %s of %s, which its ROADMAP.md does not have" % (p.id, pid, root.name)); continue
+        st = phase_state(opl, other)
+        if st not in ("complete", "skipped"): out.append("%s phase %s is %s, not approved yet" % (root.name, other.id, st))
+    return out
+
+def wait_errors(pl, p):
+    return [x for x in wait_problems(pl, p) if not x.endswith("not approved yet")]
+
 def route(pl, ph=None):
     """(verb, phase-or-None, reason). CORE-MODEL §5. No other heuristic exists."""
     if not pl: return ("new-project", None, "no .planning/")
@@ -261,6 +290,9 @@ def route(pl, ph=None):
         p = next((x for x in ph if st[x.id] not in ("complete", "skipped")), None)
         why = "first open phase in ROADMAP order"
     if not p: return ("milestone-done", None, "every phase is complete or skipped")
+    if st[p.id] in ("unplanned", "planned"):
+        held = wait_problems(pl, p)        # work already under way is never stopped by a wait
+        if held: return ("waiting", p, "; ".join(held))
     return (VERB[st[p.id]], p, why)
 
 
@@ -426,7 +458,7 @@ def waves(pls):
 def cmd_next(pl, a):
     v, p, why = route(pl)
     print(v if not p else "%s %s" % (v, p.id))
-    if a.why: print("(%s)" % why)
+    if a.why or v == "waiting": print("(%s)" % why)
 
 def cmd_phase_list(pl):
     ms = mstate(pl)
@@ -447,6 +479,7 @@ def cmd_check(pl):
     if ms.get("active") and not try_pid(ms["active"]): probs.append("state.json active %r is not a phase id" % ms["active"])
     elif ms.get("active") and PhaseId(ms["active"]) not in known: probs.append("state.json points at phase %s, which is not in ROADMAP.md" % ms["active"])
     for p in phases(pl):
+        probs += wait_errors(pl, p)
         for x in plans_of(p):
             if x.status.startswith("invalid:"): probs.append("%s-%s-SUMMARY.md: status %r is not one of %s" % (p.id, x.id, x.status[8:], ", ".join(SUMMARY_STATUS)))
             if not x.has_summary: probs += ["%s-%s: %s" % (p.id, x.id, e) for e in x.errors]
@@ -454,6 +487,16 @@ def cmd_check(pl):
     for x in probs: print(x)
     if probs: sys.exit(1)
     print("ok — %d phase(s), structure is clean" % len(ents))
+
+def cmd_plans_supersede(pl, p, plan, reason):
+    """Mark a plan that never ran as replaced. A plan with any summary ran (or was already
+    replaced): its history stays."""
+    if not reason.strip(): raise GsdfError("say why: gsdf plans %s --supersede %s --why \"<reason>\"" % (p.id, plan))
+    x = next((x for x in plans_of(p) if x.id == plan or "%s-%s" % (p.id, x.id) == plan), None)
+    if not x: raise GsdfError("phase %s has no plan %s" % (p.id, plan))
+    if x.has_summary: raise GsdfError("%s-%s already has a summary (status %s) — its history stays" % (p.id, x.id, x.status))
+    write(p.f("%s-SUMMARY.md" % x.id), "---\nphase: %s\nplan: %s\nstatus: superseded\nsuperseded: %s\n---\n# Superseded\n\n%s\n" % (p.id, x.id, now(), reason))
+    print("%s-%s superseded" % (p.id, x.id))
 
 def cmd_plans(pl, p):
     print(json.dumps([{"id": x.id, "file": str(x.path), "depends_on": [str(d) for d in x.depends],
@@ -645,6 +688,26 @@ def cmd_phase_advance(pl, p):
     nxt = next((x for x in ph[i + 1:] + ph[:i] if phase_state(pl, x, ms) not in ("complete", "skipped")), None)
     set_active(pl, nxt, "idle")
     print("phase %s approved. next: %s" % (p.id, "%s %s" % (nxt.id, nxt.name) if nxt else "milestone-done"))
+
+def cmd_phase_retire(pl, arg, reason):
+    """Move a phase's dir out of the way: its phase left the roadmap, or its id now means new
+    work. The old dir is kept under phases/.retired/ with the reason; an approved phase is
+    history and is never retired."""
+    q = try_pid(arg)
+    if not q: raise GsdfError("%r is not a phase id" % arg)
+    if not reason.strip(): raise GsdfError("say why: gsdf phase retire %s \"<reason>\"" % q)
+    dirs, _ = phase_dirs(pl)
+    d = dirs.get(q)
+    if not d: raise GsdfError("phase %s has no directory — nothing to retire" % q)
+    p = next((x for x in phases(pl) if x.id == q), None)
+    if p and phase_state(pl, p) == "complete": raise GsdfError("phase %s is approved — its history stays" % q)
+    dest = pl / "phases" / ".retired" / ("%s-%s" % (d.name, datetime.now().strftime("%Y%m%d-%H%M%S")))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(d, dest)
+    write(dest / "RETIRED.md", "---\nphase: %s\nretired: %s\n---\n# Retired\n\n%s\n" % (q, now(), reason))
+    ms = mstate(pl)
+    if ms.get("active") == q.canon: set_active(pl, None, "idle")
+    print("phase %s dir retired → phases/.retired/%s" % (q, dest.name))
 
 def cmd_phase_skip(pl, p, reason):
     make_dir(pl, p)
@@ -1727,19 +1790,21 @@ def build_parser():
         p = sp.add_parser(name, help=h, description=h)
         if phase: p.add_argument("phase", nargs="?", help="phase id (default: the current one)")
         return p
-    add("next", "the next step: plan|execute|iterate|blocked <id>, milestone-done or new-project").add_argument("--why", action="store_true", help="say which rule decided")
+    add("next", "the next step: plan|execute|iterate|blocked|waiting <id>, milestone-done or new-project").add_argument("--why", action="store_true", help="say which rule decided")
     add("state", "where things stand: next step, active phase, open fix, decisions")
     n = add("note", "record a decision in STATE.md"); n.add_argument("text", nargs="+")
     n = add("defer", "record a deferred item in STATE.md"); n.add_argument("text", nargs="+")
     add("check", "every structural problem in .planning/, at once (exit 1 if any)")
-    ph = add("phase", "phase position: list | dir | start | advance | skip")
+    ph = add("phase", "phase position: list | dir | start | advance | skip | retire")
     pss = ph.add_subparsers(dest="sub", metavar="<sub>", required=True)
     pss.add_parser("list", help="phases in ROADMAP order with their state")
     pss.add_parser("dir", help="the phase's directory (created if missing)").add_argument("phase", nargs="?")
     s = pss.add_parser("start", help="make a phase the active one"); s.add_argument("phase"); s.add_argument("mode", nargs="?", default="plan", choices=["plan", "execute", "iterate", "approve"])
     pss.add_parser("advance", help="approve's bookkeeping: mark complete, move to the next phase").add_argument("phase")
     s = pss.add_parser("skip", help="skip a phase on purpose"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
-    add("plans", "a phase's plans, parsed, as JSON", True)
+    s = pss.add_parser("retire", help="move a phase's old dir to phases/.retired/ (phase left the roadmap or its id means new work)"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
+    s = add("plans", "a phase's plans, parsed, as JSON; --supersede marks one that never ran as replaced", True)
+    s.add_argument("--supersede", metavar="PLAN"); s.add_argument("--why", nargs="+", default=[])
     add("waves", "execution waves, as JSON", True)
     add("conflicts", "exit 1 if two plans in one wave write the same file or drive the same app", True)
     add("lint", "plan gates; exit 1 naming the plan and the problem", True)
@@ -1833,6 +1898,7 @@ def main(argv):
         if c == "red": return cmd_red(pl, a.plan)
         if c == "phase":
             if a.sub == "list": return cmd_phase_list(pl)
+            if a.sub == "retire": return cmd_phase_retire(pl, a.phase, " ".join(a.reason))
             p = find(pl, getattr(a, "phase", None))
             if a.sub == "dir": return print(make_dir(pl, p).resolve())
             if a.sub == "start": return cmd_phase_start(pl, p, a.mode)
@@ -1849,7 +1915,7 @@ def main(argv):
             if a.sub == "count": return print(len(iter_lines(p)))
         if c == "verify-record": return cmd_verify_record(pl, find(pl, a.phase), a.key, a.result, " ".join(a.note))
         p = find(pl, a.phase)
-        if c == "plans": return cmd_plans(pl, p)
+        if c == "plans": return cmd_plans_supersede(pl, p, a.supersede, " ".join(a.why)) if a.supersede else cmd_plans(pl, p)
         if c == "waves": return print(json.dumps(waves(plans_of(p))))
         if c == "conflicts": return cmd_conflicts(pl, p)
         if c == "lint": return cmd_lint(pl, p)

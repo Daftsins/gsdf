@@ -497,6 +497,68 @@ class Migrate(unittest.TestCase):
         finally: t.cleanup()
 
 
+class Restructure(unittest.TestCase):
+    """Changing a roadmap after work began: waiting on another project, retiring a phase's old
+    work, superseding plans that never ran -- each through gsdf, never by hand."""
+
+    def test_waits_for_another_projects_phase(self):
+        up, down = Tree(order=["01", "02"]), Tree(order=["01", "02"])
+        try:
+            rel = os.path.relpath(up.root, down.root)
+            t = g.read(down.pl / "ROADMAP.md").replace("**Goal:** goal of 01\n", "**Goal:** goal of 01\n**Waits for**: %s 02\n" % rel)
+            g.write(down.pl / "ROADMAP.md", t)
+            v, p, why = g.route(down.pl)
+            self.assertEqual((v, str(p.id)), ("waiting", "01")); self.assertIn("02", why)
+            code, out = down.cli("next"); self.assertEqual(out.strip().splitlines()[0], "waiting 01")
+            up.approve("01")
+            self.assertEqual(down.next(), "waiting 01", "02 over there is not approved yet")
+            up.approve("02")
+            self.assertEqual(down.next(), "plan 01")
+            up.skip("02"); self.assertEqual(down.next(), "plan 01", "skipped counts as done")
+            # work already under way is never stopped by a wait
+            g.write(down.pl / "ROADMAP.md", t); shutil.rmtree(up.dir("02")); down.plan("01"); down.active("01")
+            self.assertEqual(down.next(), "execute 01")
+            # check names a wait that points nowhere
+            g.write(down.pl / "ROADMAP.md", t.replace("%s 02" % rel, "../no-such-project 02"))
+            code, out = down.cli("check"); self.assertNotEqual(code, 0); self.assertIn("no-such-project", out)
+            g.write(down.pl / "ROADMAP.md", t.replace("%s 02" % rel, "%s 07" % rel))
+            code, out = down.cli("check"); self.assertNotEqual(code, 0); self.assertIn("07", out)
+        finally: up.cleanup(); down.cleanup()
+
+    def test_retire_a_phase_dir(self):
+        t = Tree(order=["01", "02"])
+        try:
+            t.plan("01"); old = t.dir("01")
+            t.roadmap([("01", "something new"), ("02", "phase 02")])
+            t.dir("03")                                   # an orphan: phase 03 left the roadmap
+            code, out = t.cli("check"); self.assertNotEqual(code, 0)
+            code, out = t.cli("phase", "retire", "03", "moved", "to", "another", "project"); self.assertEqual(code, 0, out)
+            code, out = t.cli("phase", "retire", "01", "new", "purpose"); self.assertEqual(code, 0, out)
+            self.assertFalse(old.exists())
+            code, out = t.cli("check"); self.assertEqual(code, 0, out)
+            self.assertEqual(t.next(), "plan 01")
+            code, out = t.cli("phase", "dir", "01"); self.assertIn("01-something-new", out)
+            kept = list((t.pl / "phases" / ".retired").iterdir())
+            self.assertEqual(len(kept), 2); self.assertTrue(any((k / "RETIRED.md").exists() for k in kept))
+            t.plan("02"); t.summary("02"); t.approve("02")
+            code, out = t.cli("phase", "retire", "02", "x"); self.assertNotEqual(code, 0, "an approved phase is history")
+            code, out = t.cli("phase", "retire", "05", "x"); self.assertNotEqual(code, 0, "nothing to retire")
+        finally: t.cleanup()
+
+    def test_supersede_plans_that_never_ran(self):
+        t = Tree(order=["01"])
+        try:
+            t.plan("01", "01"); t.plan("01", "02", deps="[01-01]"); t.plan("01", "03"); t.summary("01", "03")
+            code, out = t.cli("plans", "01", "--supersede", "01", "--why", "replaced", "by", "the", "split"); self.assertEqual(code, 0, out)
+            st = {x.id: x.status for x in g.plans_of(g.find(t.pl, "01"))}
+            self.assertEqual(st["01"], "superseded")
+            self.assertIn("replaced by the split", g.read(g.find(t.pl, "01").dir / "01-01-SUMMARY.md"))
+            code, out = t.cli("plans", "01", "--supersede", "03", "--why", "x"); self.assertNotEqual(code, 0, "a plan that ran is history")
+            code, out = t.cli("plans", "01", "--supersede", "09", "--why", "x"); self.assertNotEqual(code, 0, "no such plan")
+            code, out = t.cli("plans", "01", "--supersede", "02"); self.assertNotEqual(code, 0, "a reason is required")
+        finally: t.cleanup()
+
+
 class Kit(unittest.TestCase):
     def test_link_wires_one_project_only(self):
         t = Tree(order=["01"])

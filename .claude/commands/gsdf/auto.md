@@ -29,6 +29,7 @@ normal commands do the work; this one removes the pauses between them.
 | then, another phase to come | `/gsdf:approve N` with no questions; review findings are fixed through the fix gate unless one needs the user's call, which is a stop. One line: "Phase N built and checked: <goal>." Loop. |
 | then, the last phase | stay in iterate mode and give the handoff. Approving it is the user's call. |
 | `blocked N` | stop. |
+| `waiting N` | stop: say which other project's phase it waits for (the line under `gsdf next`). |
 | `milestone-done` | the handoff, if this run built anything. |
 | `new-project` | stop: "Start with `/gsdf:new-project`." |
 

@@ -21,6 +21,7 @@ problems too.
 | `execute N` | "Next: `/gsdf:execute N`." |
 | `iterate N` | "Phase N is built and waiting on you: `/gsdf:iterate N`." |
 | `blocked N` | Name the blocked plan from `gsdf plans N` and say: "A blocked plan means the plan was wrong: `/gsdf:plan N` re-plans it." Never route a blocked phase into iterate mode. |
+| `waiting N` | Say what it waits for (the line under `gsdf next`): "Phase N starts once <project> phase M is approved; run `/gsdf:progress` there." |
 | `milestone-done` | "Every phase is done. `/gsdf:progress --next` closes the milestone." |
 
 **3. With `--next`, run it** in this session, by following that command's file.

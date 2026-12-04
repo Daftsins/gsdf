@@ -64,7 +64,12 @@ if A exists and phase_state(A) ∉ {complete, skipped}:  P = A
 else P = first phase in ROADMAP order with state ∉ {complete, skipped}
 none                                  → milestone-done
 verb(P): unplanned→plan  planned|executing→execute  blocked→blocked  executed→iterate
+P unplanned|planned with a `**Waits for**: <path> <id>` whose phase there is not
+  complete|skipped                    → waiting (the reason names it); work under way never waits
 ```
+`gsdf phase retire <id> "<reason>"` moves a phase dir to `phases/.retired/` (its phase left the
+roadmap, or the id now means new work; never an approved phase). `gsdf plans <id> --supersede
+<plan> --why "<reason>"` marks a plan that never ran as replaced.
 No other heuristic. A PLAN file alone never makes a phase "started". Writing plans ahead for a
 later phase does not move the pointer.
 

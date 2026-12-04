@@ -20,7 +20,13 @@ gain control").
 `**Type**:` (`ui | dsp | infra | mixed`), its REQ ids and success criteria a user could observe.
 A phase is something the user can sit down and try, not a layer of the stack. Every v1 REQ id
 sits in exactly one phase. With `gsdf cfg ui_first` on and a screen in the project, phase 01 is
-the look: `**Mockups**: yes`, 2–3 static mockups, nothing wired.
+the look: `**Mockups**: yes`, 2–3 static mockups, nothing wired. A phase that can't start before
+another project's phase is approved says so: `**Waits for**: <path to that project> <phase id>`
+(e.g. `**Waits for**: ../acmeCORE 02`); `gsdf next` then says `waiting N` until it is.
+
+Rewriting a roadmap after work began: a phase dir whose phase left the roadmap, or whose id now
+means new work, goes through `gsdf phase retire <id> "<reason>"`; plans that never ran and are
+replaced go through `gsdf plans <id> --supersede <plan> --why "<reason>"`. Never by hand.
 
 Return 5 lines: the phases, the requirement count, the biggest risk.
 
