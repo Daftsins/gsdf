@@ -16,8 +16,10 @@ right."
 **Edit directly.** No plans, no subagents, no `/gsdf:quick`, no commits. The tree accumulates
 until approve; `gsdf iter log` keeps a recoverable snapshot of each step.
 
-**Check the smallest thing that proves the change**: the relevant verify step from
-`config.json`, or nothing for a comment or a string.
+**Check the smallest thing that proves the change**: the tests next to the code you touched
+(one test binary, a `ctest -R` filter, one test file), or nothing for a comment or a string.
+Never a whole suite or a whole `config.json` verify step: the full run is approve's job
+(`gsdf verify`), and it runs everything before anything is committed.
 
 **Rebuild before every "try it".** `gsdf rebuild` builds and installs. The user is never told to
 run a command; a failed rebuild is yours to fix first. Then one line: what you did and what to
@@ -42,6 +44,7 @@ fix without the root cause:
    Change one thing at a time to test a theory. "Seems" or "maybe" is not a cause yet.
 3. **Fix at the source**, then look for the same cause elsewhere (same pattern, same shared
    code, other rates, hosts or inputs) and fix those too.
+   Then run the tests next to what you changed, not the whole suite; approve runs that.
 4. `gsdf fix done --cause "<the mechanism>" --family "<where else it could live, what you checked>"`
    It runs the check again; it must pass now.
 
