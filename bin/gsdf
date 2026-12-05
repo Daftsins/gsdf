@@ -269,7 +269,10 @@ def waits_of(pl, p):
     return out
 
 def wait_problems(pl, p):
-    """Why a phase's waits are not met yet ([] = free to start), or a structural error."""
+    """Why a phase's waits are not met yet ([] = free to start), or a structural error.
+    A finished phase's wait is history: it was met when the phase started, and the project it
+    waited for may since have been absorbed and deleted."""
+    if phase_state(pl, p) in ("complete", "skipped"): return []
     out = []
     for root, pid in waits_of(pl, p):
         if root is None: out.append("phase %s: `Waits for` needs `<project path> <phase id>`" % p.id); continue

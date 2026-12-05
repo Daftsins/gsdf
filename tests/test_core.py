@@ -552,6 +552,24 @@ class Restructure(unittest.TestCase):
             code, out = down.cli("check"); self.assertNotEqual(code, 0); self.assertIn("07", out)
         finally: up.cleanup(); down.cleanup()
 
+    def test_wait_of_an_approved_phase_is_history(self):
+        """A finished phase's wait was met when it started; the project it waited for may be gone
+        since (absorbed and deleted). check and next must not hold that against it."""
+        up, down = Tree(order=["01", "02"]), Tree(order=["01", "02"])
+        try:
+            rel = os.path.relpath(up.root, down.root)
+            t = g.read(down.pl / "ROADMAP.md").replace("**Goal:** goal of 01\n", "**Goal:** goal of 01\n**Waits for**: %s 02\n" % rel)
+            g.write(down.pl / "ROADMAP.md", t)
+            up.approve("01"); up.approve("02")
+            down.plan("01"); down.summary("01"); down.approve("01")
+            up.cleanup()                                      # the project it waited for is deleted
+            code, out = down.cli("check"); self.assertEqual(code, 0, out)
+            self.assertEqual(down.next(), "plan 02")
+            # an open phase still says when its wait points nowhere
+            g.write(down.pl / "ROADMAP.md", t.replace("**Goal:** goal of 02\n", "**Goal:** goal of 02\n**Waits for**: %s 02\n" % rel))
+            code, out = down.cli("check"); self.assertNotEqual(code, 0); self.assertIn("phase 02 waits for", out)
+        finally: down.cleanup()
+
     def test_retire_a_phase_dir(self):
         t = Tree(order=["01", "02"])
         try:
