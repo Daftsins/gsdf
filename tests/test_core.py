@@ -32,6 +32,13 @@ estimated_tokens: 40000
 Open the thing.
 """
 
+KIT_SKILL_NAME = g.KIT_SKILL
+
+FROM_SDK = """## From the SDK
+- output mute: `gsdf::OutputGuard` (`<gsdf/output_guard.h>`)
+- leak check: searched: leak, denylist, secret scan — nothing
+"""
+
 class Tree:
     """A throwaway project. Every helper writes the strict 2.0 format."""
     def __init__(self, ids=(), order=None):
@@ -607,7 +614,7 @@ class Kit(unittest.TestCase):
             g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
             for f, mention, want in [("src/dsp.cpp", "", 1), ("CMakeLists.txt", "", 1), ("include/x.h", "", 1),
                                      ("src/dsp.cpp", "Follow the `gsdf-sdk` skill.", 0), ("ui/app.js", "", 0)]:
-                b = PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", f + "</files>").replace("## Try it", mention + "\n\n## Try it")
+                b = PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", f + "</files>").replace("## Try it", mention + "\n\n" + FROM_SDK + "\n## Try it")
                 t.plan("01", "01", body=b)
                 code, out = t.cli("lint", "01")
                 self.assertEqual(code, want, "%s %r\n%s" % (f, mention, out))
@@ -616,6 +623,50 @@ class Kit(unittest.TestCase):
             t.plan("01", "01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", "src/dsp.cpp</files>"))
             self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no kit rule")
         finally: t.cleanup()
+
+    def test_lint_requires_from_the_sdk_in_kit_projects(self):
+        """In a kit-linked project every plan says, per thing it builds, which SDK piece it uses
+        or what was searched and found missing — so nothing the SDK already does gets rebuilt.
+        Checking that SDK *names* exist is not enough; the plan must show the SDK was asked."""
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
+            base = PLAN.format(ph="01", pp="01", deps="[]")
+            cases = [("", 1, "no section"),
+                     ("## From the SDK\n\n", 1, "empty section"),
+                     ("## From the SDK\n- gain stage: none\n", 1, "an item that neither names a piece nor says what was searched"),
+                     ("## From the SDK\n- gain stage: `gsdf::Gain`\n- leak check: none\n", 1, "one item unaccounted for"),
+                     ("## From the SDK\n- leak check: searched: leak, secret\n", 1, "searched, but no verdict"),
+                     (FROM_SDK, 0, "one piece used, one searched for and missing"),
+                     ("## From the SDK\n1. preset files: `<gsdf/user_presets.h>`, `gsdf::UserPresets::save`\n", 0, "numbered item, header + function")]
+            for sec, want, why in cases:
+                t.plan("01", "01", body=base.replace("## Try it", sec + "\n## Try it"))
+                code, out = t.cli("lint", "01")
+                self.assertEqual(code, want, "%s\n%s" % (why, out))
+                if want: self.assertIn("From the SDK", out, why)
+            t.summary("01", "01")
+            self.assertEqual(t.cli("lint", "01")[0], 0, "an executed plan is history, not re-gated")
+            (t.dir("01") / "01-01-SUMMARY.md").unlink()
+            g.save_config(t.pl, {"verify": {}})
+            t.plan("01", "01", body=base)
+            self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no From-the-SDK rule")
+        finally: t.cleanup()
+
+    def test_sdk_first_lives_in_the_kit_skill(self):
+        """The SDK-first procedure (search by concept, use what exists, build only what is missing,
+        a general piece goes into the SDK) lives in one place: the kit's own skill. Its Workflow
+        checklist carries the step; the planner and rule P8 point at it instead of restating it."""
+        skill = (ROOT / "plugin-kit" / "framework" / "skills" / KIT_SKILL_NAME / "SKILL.md").read_text()
+        flow = g.section(skill, "Workflow")
+        self.assertRegex(flow, r"(?i)- \[ \] .*SDK already", "the Workflow checklist asks whether the SDK already does it")
+        sdk_first = " ".join(g.section(skill, "Use what the SDK already does").split())
+        for need in ("gsdf_headers", "gsdf_search", "only what the SDK lacks", "belongs in the SDK"):
+            self.assertIn(need, sdk_first)
+        pointer = "Use what the SDK already does"
+        planner = (ROOT / ".claude" / "agents" / "gsdf-planner.md").read_text()
+        rules = (ROOT / ".claude" / "skills" / "gsdf-templates" / "presets" / "plugin" / "RULES.md").read_text()
+        for name, text in (("planner", planner), ("plugin rules", rules)):
+            self.assertIn(pointer, " ".join(text.split()), "%s points at the skill's section" % name)
 
     def test_kit_help_is_offline_and_pinned(self):
         """The kit's skill, llms files and lookup server work without the internet and describe
@@ -771,7 +822,12 @@ class Kit(unittest.TestCase):
         credit kept where the licence requires it (NOTICE, s.4(d))."""
         fw = ROOT / "plugin-kit" / "framework"
         credit = {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ORIGIN", "sonore-history.md", "README.md", "CHANGELOG.md"}
-        hits = [str(f.relative_to(fw)) for f in fw.rglob("*") if f.is_file() and "third_party" not in f.parts
+        # The SDK's content is what git would ship: tracked files and new ones it does not ignore.
+        # Build output (sdk/build/, ignored by the kit's .gitignore) is a product of a run, not the SDK.
+        listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                                cwd=fw, capture_output=True, text=True, check=True).stdout.split("\0")
+        files = [fw / n for n in listed if n]
+        hits = [str(f.relative_to(fw)) for f in files if f.is_file() and "third_party" not in f.parts
                 and f.name not in credit and re.search(r"(?i)sonor", f.read_text(errors="ignore"))]
         self.assertEqual(hits, [], "Sonore/Sonorie names left in: %s" % hits[:5])
         self.assertIn("Sonorie", (fw / "NOTICE").read_text())

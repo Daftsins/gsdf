@@ -15,6 +15,16 @@ for ext in clap vst3 component; do
   [ -n "$(find build -maxdepth 3 -name "*.$ext" -print -quit)" ] && ok "bundle .$ext" || { [ "$ext" = component ] && [ "$(uname)" != Darwin ] || bad "bundle .$ext"; }
 done
 ctest --test-dir build -C Release --output-on-failure >"$W/ctest.log" 2>&1 && ok "ctest (verify + realtime allocation audit)" || { bad "ctest"; tail -30 "$W/ctest.log"; }
+# The guard runs inside the realtime binary and ctest only sees its exit code: run it directly and read
+# its verdict, else this test would pass whether or not the guard ran.
+if [ "$(uname)" = Darwin ]; then
+  RT="$(find build -maxdepth 4 -type f -perm -u+x -name 'KitCheckRt' | head -1)"
+  if [ -n "$RT" ] && "$RT" >"$W/rt.log" 2>&1 && grep -q '^RTGUARD PASSED' "$W/rt.log"; then
+    ok "realtime guard: no malloc, free, lock or file call on the audio thread"
+  else
+    bad "realtime guard: no malloc, free, lock or file call on the audio thread"; tail -30 "$W/rt.log" 2>/dev/null
+  fi
+fi
 APP="$(find build -maxdepth 4 -type f -perm -u+x -name 'KitCheckApp*' | head -1)"; [ -z "$APP" ] && APP="$(find build -path '*KitCheckApp.app/Contents/MacOS/*' -type f | head -1)"
 if [ -n "$APP" ]; then "$APP" --render "$W/out.wav" 2 >/dev/null 2>&1 && [ -s "$W/out.wav" ] && ok "offline render" || bad "offline render"; else bad "standalone app not found"; fi
 # the validators GSDF installs live in its own folder, not on PATH: ask gsdf where (a check

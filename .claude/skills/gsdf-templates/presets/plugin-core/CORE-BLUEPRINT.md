@@ -1,41 +1,49 @@
-# Core blueprint — how GSDF builds a plugin maker's own core
+# Core blueprint — what a plugin maker's private core is (and isn't)
 
-A **core** is one person's or company's private backbone for all their plugins: the DSP modules,
-the engine that wires them, the base GUI, session safety and a licensing slot. GSDF ships this
-blueprint, never a core's code. A user's first plugin starts by building their core; every plugin
-after that reuses it, so a fix or a new module reaches every plugin.
+**A plugin is one `src/plugin.cpp` on the GSDF SDK, the Sonore way.** The SDK already has the DSP
+(written from the published papers, found with the `gsdf-sdk` lookup), every format, the UI routes,
+MIDI and MPE. GSDF adds to the SDK, never a layer on top of it:
 
-## Repos
-- **The core** — its own private repo (e.g. `acmeCORE`), a GSDF project with preset `plugin-core`.
-  Registered once with `gsdf core set "<Name>" <path>`; `gsdf core` shows it.
-- **Dev Bench** — its own plugin project built on the core (simple by default, see below).
-- **Each product plugin** — its own plugin project built on the core.
-All plugin projects reach the core and the SDK by path (`gsdf core`, `gsdf kit path`), and record
-the core commit they last passed with. After the core changes, a plugin's render-compare and
-session tests must pass again before it ships.
+- **Tuning by ear, the default workflow.** The plugin's DSP reads its inner settings (and maybe the
+  order of its blocks) from a `<plugin>.gsdf` tuning file (commented JSON). The **Bench** plays audio
+  through the plugin; you move a setting, hear it, save the file. The **release build bakes the
+  values in**: buyers get a built plugin like any other, never a tuning or config file.
+- **Small optional SDK helpers** `plugin.cpp` may call: presets as readable files, click-free preset
+  switching, delay compensation for parallel paths, old sessions and presets always open.
+
+There is **no engine that runs the plugin, no patch format that describes the plugin, no wrapper per
+SDK part**. `plugin.cpp` picks the DSP, wires it and names the controls. Anything general a plugin
+needs goes into the SDK itself, so every plugin gets it.
+
+## A private core is optional
+
+Only a maker with parts they keep from the public needs one: their own DSP (including hardware and
+plugin modelling), their Bench extras, their look, their licensing. It is its own private repo
+(e.g. `acmeCORE`), a GSDF project with preset `plugin-core`, registered once with
+`gsdf core set "<Name>" <path>` (`gsdf core` shows it). Product plugins reach it by path and call its
+parts **exactly like SDK parts**. A maker without private parts has no core: their plugins use the
+SDK alone.
 
 ## Inside a core
 | folder | holds | contract |
 |---|---|---|
-| `modules/<name>/v<N>/` | one DSP block (a filter, a tape stage, a compressor) | prepare / process / reset / latency / parameter table; real-time safe; its own tests and golden renders; a **bug fix** stays in vN, a **sound change** is v(N+1) |
-| `engine/` | the patch: modules + wiring + tuned values → a running graph | latency (PDC) computed from modules; a feedback loop must contain an explicit delay module (never inserted silently); parallel paths delay-aligned |
-| `patch format` | ONE file per plugin (`<plugin>.patch.jsonc`, commented JSON): modules and versions, wiring, parameters, tuned values, macro curves, UI layout | parameter ids are append-only; the release build compiles only the modules the file names |
-| `gui/` | the base GUI (GSDF style guide, plugin half) over the SDK's WebView bridge | one product colour per plugin; the style guide's components, not new ones |
-| `session/` | state versioning + saved-session fixtures from every shipped version | a new version loads every older session; never remove, reorder or re-range a parameter |
-| `licensing/` | the licensing **slot**: an interface the plugin asks "licensed? trial? expired?" | default implementation = free (always licensed); a company plugs its own in; never network calls on the audio thread |
+| `dsp/<name>.h` | one of the maker's own DSP parts (a modelled circuit, a tape stage) | the same shape as an SDK DSP part, real-time safe, its own tests and reference recordings (golden renders) as the alarm for any sound change |
+| `bench/` | the maker's Bench extras (capture, designers, extra views) | builds on the public Bench, never a separate tool |
+| `look/` | the maker's look over the SDK's UI | one product colour per plugin |
+| `licensing/` | the maker's licensing | never network calls on the audio thread; never blocks the window |
 
-Core rules on top of RULES.md and presets/plugin/RULES.md: modules are built from measurement and
-published maths, not translated from old code; prefer modules the SDK already ships (`gsdf kit`
-lookup tools) and wrap them; one module, one place.
+Core rules on top of RULES.md and presets/plugin/RULES.md: built from measurement and published
+maths, not translated from old code; SDK first (P8, the `gsdf-sdk` skill's "Use what the SDK
+already does"); a general piece goes into the SDK, not the core; nothing internal ships to buyers.
 
 ## Phases (the roadmap /gsdf:new-project proposes for a core)
-1. **Skeleton** — repo layout, one real module (e.g. a gain or a filter from the SDK), a test plugin
-   that builds from the core, session-safety tests, the kit validators green.
-2. **Engine and patch file** — patch file → graph → audio; PDC; release build from one file that
-   compiles only the modules it uses; render-compare tests.
-3. **Base GUI** — the style guide's plugin half on the WebView bridge, bound to patch parameters.
-4. **Dev Bench** (its own plugin project) — load a patch, list the core's modules, patch and tune
-   by ear with live parameter changes, export the one file. Simple by design.
-5. **Licensing slot** — the interface and the free default; a company's own licensing goes here.
-Then the first product plugin: discuss its sound, tune it in Dev Bench, export, and GSDF builds the
-release from the file.
+1. **Skeleton** — repo layout, one own DSP part with tests and a reference recording, a test
+   plugin (`plugin.cpp`) that calls it like an SDK part, the kit validators green, a leak check
+   that keeps private names out of public repos.
+2. **Own DSP** — the maker's parts, one at a time, each tuned in the Bench.
+3. **Look** and 4. **Licensing** — only if the maker wants their own.
+5. **Bench extras** — only what the public Bench lacks for this maker.
+
+## The plugin workflow (every plugin, core or not)
+Discuss its sound → `plugin.cpp` with SDK DSP (and the core's, if any) → tune by ear in the Bench,
+which saves the tuning file → the release build bakes it in → validate and ship.

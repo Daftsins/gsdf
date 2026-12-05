@@ -538,6 +538,20 @@ BUILD_CMD = re.compile(r"cmake\s+(--build|-B)|npm\s+(run\s+(build|dev)|install|c
 KIT_SKILL = "gsdf-sdk"     # the kit's own skill: its rules and the SDK lookup every builder follows
 KIT_SKILL_RE = re.compile(r"\b%s\b" % re.escape(KIT_SKILL))
 SDK_CODE = re.compile(r"(\.(c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|inl|cmake)|(^|/)CMakeLists\.txt)$", re.I)
+FROM_SDK = "From the SDK"  # kit-linked plans: per thing built, the SDK piece used, or what was searched and found missing
+SDK_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.+)$", re.M)
+SDK_USED = re.compile(r"`[^`\s][^`]*`")                       # a named header, class or function
+SDK_NONE = re.compile(r"searched:\s*\S.*\bnothing\b", re.I)   # the queries, then the verdict
+
+def from_sdk_errors(body):
+    """Why a kit-linked plan's `## From the SDK` doesn't show the SDK was asked, or []."""
+    sec = section(body, re.escape(FROM_SDK))
+    items = SDK_ITEM.findall(sec)
+    if not items:
+        return ["no '## %s' — list each thing this plan builds with the SDK piece it uses (`<gsdf/…>` header, class or "
+                "function, looked up with the `gsdf-sdk` MCP tools) or `searched: <queries> — nothing` when it is ours to build" % FROM_SDK]
+    return ["'## %s' item %r names no SDK piece in backticks and no `searched: <queries> — nothing`" % (FROM_SDK, i.strip())
+            for i in items if not (SDK_USED.search(i) or SDK_NONE.search(i))]
 
 def cmd_lint(pl, p):
     """The gates a plan must pass before an executor sees it. Executed plans are history."""
@@ -583,6 +597,7 @@ def cmd_lint(pl, p):
             bad.append("%s: writes SDK code (%s) but never points its builder at the kit's `%s` skill — add to its tasks: "
                        "follow the `%s` skill (.claude/skills/%s/SKILL.md) and look up every SDK name with its MCP tools or llms-full.txt"
                        % (n, next(f for f in x.files if SDK_CODE.search(f)), KIT_SKILL, KIT_SKILL, KIT_SKILL))
+        if kit: bad += ["%s: %s" % (n, e) for e in from_sdk_errors(x.body)]
         ti = section(x.body, "Try it")
         if not ti: bad.append("%s: no '## Try it' — the user cannot see the result" % n)
         elif BUILD_CMD.search(ti): bad.append("%s: '## Try it' tells the user to build — `gsdf rebuild` does that" % n)
@@ -1800,7 +1815,7 @@ def cmd_kit_validate(pl, k, info):
 
 
 # =====================================================================================
-# The user's core — their private backbone for every plugin (CORE-BLUEPRINT.md). GSDF only
+# The user's optional private core — their own DSP, look, licensing (CORE-BLUEPRINT.md). GSDF only
 # remembers where it is; it never ships a core's code.
 # =====================================================================================
 CORE_FILE = Path(os.environ.get("GSDF_CORE_FILE", Path.home() / ".claude" / "gsdf" / "core.json"))
@@ -1818,9 +1833,9 @@ def cmd_core(a):
         return print("your core: %s at %s — every new plugin builds on it" % (" ".join(a.name), d))
     c = core_info()
     if a.sub == "path":
-        if not c: raise GsdfError("no core yet — your first plugin starts by building one (/gsdf:new-project)")
+        if not c: raise GsdfError("no core yet — a core is optional, only for private DSP, look or licensing (/gsdf:new-project, preset plugin-core)")
         return print(c["path"])
-    if not c: return print("no core yet — the first plugin starts by building one: /gsdf:new-project, preset plugin-core")
+    if not c: return print("no core yet — plugins use the SDK alone; a core is optional, for private DSP, look or licensing (preset plugin-core)")
     ok = Path(c["path"]).is_dir()
     print("core: %s\npath: %s%s\ncommit: %s" % (c["name"], c["path"], "" if ok else "  (MISSING)", core_commit(c["path"])[:12] or "(not a git repo yet)"))
 

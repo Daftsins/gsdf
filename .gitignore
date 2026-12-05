@@ -5,3 +5,6 @@ __pycache__/
 # but `gsdf init` here creates a local one (SELF-HOSTING.md). Keep it out of the package.
 .planning/
 plugin-kit/tools/
+
+# Build output of the test plugins (plugin-kit/framework/sdk/tests/plugins), configured at ./build.
+/build/

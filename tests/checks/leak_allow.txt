@@ -1,0 +1,31 @@
+# Leak-check allow list: generic-pattern hits the owner checked and allowed (2026-12-05).
+# Each entry: <file or commit> | <rule> | <fingerprint of that line's text>. Changing the line, or a new hit,
+# fails the check again; an entry that matches nothing fails as stale. Private words can never be allowed.
+# Every entry below is a made-up example path (me, u, x, user, José, ...) in SDK tests, comments or test_core.py.
+commit 67cb681b78 | macOS home path | a941c9ccf579de25
+commit 91a5e65ff2 | Linux home path | 2a511e6d74741146
+commit 91a5e65ff2 | Windows home path | cbea6cc329887a2e
+commit a3b85983d8 | Linux home path | 3358232084a69963
+commit a3b85983d8 | Windows home path | 5a57b60c5e5de072
+commit bcab44d362 | Linux home path | 3358232084a69963
+commit bcab44d362 | Windows home path | 5a57b60c5e5de072
+plugin-kit/framework/sdk/cmake/GsdfSDKHelpers.cmake | Windows home path | ba408e6f2517c921
+plugin-kit/framework/sdk/include/gsdf/gfx/window_x11.h | Linux home path | a975a7f510aa07bc
+plugin-kit/framework/sdk/tests/new_plugin.cmake | Windows home path | 1387c6639624b2fb
+plugin-kit/framework/sdk/tests/plugin_state_test.cpp | Linux home path | 5097605db2f6a6ad
+plugin-kit/framework/sdk/tests/plugin_state_test.cpp | Linux home path | daa03f7cf49f5346
+plugin-kit/framework/sdk/tests/plugin_state_test.cpp | Windows home path | 70595d8bf221e9a1
+plugin-kit/framework/sdk/tests/plugin_state_test.cpp | Windows home path | 995334bbf0cf312c
+plugin-kit/framework/sdk/tests/plugin_state_test.cpp | macOS home path | 6055cb79511317b4
+plugin-kit/framework/sdk/tests/sdk_tests.cpp | Linux home path | 0bd57f2b41a2e037
+plugin-kit/framework/sdk/tests/sdk_tests.cpp | Linux home path | 48cc92a2453c2639
+plugin-kit/framework/sdk/tests/sdk_tests.cpp | Linux home path | 870618ff70becb7d
+plugin-kit/framework/sdk/tests/sdk_tests.cpp | macOS home path | 225ba74230826ad0
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | 1554f89aa7b49b86
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | 2ac62cc47a3f432c
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | 4955851082d503fa
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | 4afeacee3f2f48d8
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | 96614a288d946ab2
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | a1fcef4c4bd63621
+plugin-kit/framework/sdk/tests/x11_window_test.cpp | Linux home path | ec590d5f14d23056
+tests/test_core.py | macOS home path | 6cbbad81015adc51

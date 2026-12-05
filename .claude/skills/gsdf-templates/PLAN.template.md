@@ -15,6 +15,14 @@ One paragraph: what exists after this that didn't before.
 Only what the executor needs, ≤ 30 lines. Point to files, don't quote them. The executor sees
 no CLAUDE.md: copy here every project rule that binds these tasks. Name what is reused.
 
+## From the SDK
+Only in a project linked to the plugin kit (`config.json` has `kit`); `gsdf lint` refuses a plan
+there without it. Filled by following "Use what the SDK already does" in the `gsdf-sdk` skill,
+one item per thing this plan builds:
+- NaN/blow-up mute at the output: `gsdf::OutputGuard` (`<gsdf/output_guard.h>`), used as is
+- <what it builds>: searched: <query>, <query> — nothing (ours to build; a piece any plugin could
+  use goes into the SDK instead)
+
 ## Tasks
 
 <task id="1">

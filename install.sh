@@ -59,7 +59,11 @@ chmod +x "$DEST/bin/gsdf"
 # project, so other projects carry none of it. Downloaded validators survive a reinstall.
 mkdir -p "$DEST/gsdf/plugin-kit"
 rm -rf "$DEST/gsdf/plugin-kit/framework"
-cp -R "$SRC/plugin-kit/framework" "$DEST/gsdf/plugin-kit/framework"
+# No build output in the installed kit: every sdk/build* folder (a suite build is gigabytes), sdk/tools,
+# node_modules and Finder litter stay behind. rsync is on macOS and Linux.
+mkdir -p "$DEST/gsdf/plugin-kit/framework"
+rsync -a --exclude '/sdk/build*' --exclude '/sdk/tools' --exclude '/sdk/tests/plugins' --exclude 'node_modules' --exclude '.DS_Store' \
+  "$SRC/plugin-kit/framework/" "$DEST/gsdf/plugin-kit/framework/"
 echo "  plugin kit: GSDF SDK $(sed -n 's/^#define GSDF_SDK_VERSION_STRING "\(.*\)"/\1/p' "$SRC/plugin-kit/framework/sdk/include/gsdf/version.h") (Apache-2.0, derived from the Sonore SDK)"
 if [ "${GSDF_SKIP_TOOLS:-0}" != 1 ]; then
   "$DEST/bin/gsdf" kit tools >/dev/null 2>&1 && echo "  plugin validators: pluginval, clap-validator" \

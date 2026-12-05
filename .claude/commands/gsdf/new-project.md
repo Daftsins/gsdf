@@ -35,13 +35,14 @@ patched copy of the Sonore SDK (`gsdf kit` shows it): one `src/plugin.cpp` build
 AU and a standalone app. Ask whether it's an effect or an instrument (recommend from the
 description).
 
-**Every plugin builds on the user's core** (presets/plugin-core/CORE-BLUEPRINT.md). If `gsdf core`
-says there is none, this is their first plugin: explain in two lines that the first plugin starts
-by building their own private core (modules, engine, base GUI, session safety, licensing slot, a
-simple Dev Bench), so it costs more, and every later plugin reuses it. Ask its name (recommend
-`<brand>CORE`), then set the core up as its own project in a sibling folder with preset
-`plugin-core` and register it (`gsdf core set "<Name>" --path <folder>`). The plugin waits until
-the core's first phases are approved. A `plugin-core` project follows the blueprint's phases.
+**A plugin is one `src/plugin.cpp` on the SDK** (presets/plugin-core/CORE-BLUEPRINT.md): its DSP
+comes from the SDK, and it is tuned by ear in the Bench, which writes a `.gsdf` tuning file that
+the release build bakes in. Buyers get a built plugin, never a tuning or config file. Never add an
+engine, a patch format or wrappers around SDK parts. A private core is optional: only when the
+user has their own DSP (e.g. hardware modelling), look or licensing to keep from the public. If
+`gsdf core` shows one, the plugin calls its parts like SDK parts; if the user wants one and has
+none, set it up as its own project in a sibling folder with preset `plugin-core` and register it
+(`gsdf core set "<Name>" --path <folder>`).
 
 **3. Research.** Read what exists: README, build files, docs, tests, the folders. Look up on the
 web what the user named (a reference plugin, a format, a framework). Note what you learned;
@@ -77,7 +78,9 @@ Fill PROJECT.md from the answers and the research (`## Existing codebase` from s
 
 **6. Spawn one `gsdf-planner`** in mode `roadmap`. Show the phases with goals and ask one
 question: accept (recommended) or change. On a change, re-spawn once with it. `gsdf check` must
-pass.
+pass. Linked to the kit (`config.json` has `kit`): every requirement that builds something must
+end with its `SDK:` line (rule P8, from the `gsdf-sdk` skill's "Use what the SDK already
+does"); one missing is a re-spawn, not a hand edit.
 
 **7.** One multi-select question: "Which phases do you want a say in? The rest I'll decide." Run
 `/gsdf:discuss` for each pick. Then with `auto` on, run `/gsdf:auto`; with it off,

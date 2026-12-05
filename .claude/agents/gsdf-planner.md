@@ -13,7 +13,10 @@ Input: `.planning/PROJECT.md` and `.planning/config.json`.
 
 **`.planning/REQUIREMENTS.md`**: every requirement as `REQ-NN` under `## v1`, `## v2 (later)`
 and `## Out of scope`, one testable statement each ("gain −60 to +12 dB, default 0", not "good
-gain control").
+gain control"). **SDK first** (plugin rule P8): in a project linked to the plugin kit
+(`config.json` has `kit`), check every requirement that builds something by following "Use what
+the SDK already does" in the `gsdf-sdk` skill (`.claude/skills/gsdf-sdk/SKILL.md`), and end it
+with the result: `SDK: <gsdf::Name> (<gsdf/header.h>)`, or `SDK: none (searched: <queries>)`.
 
 **`.planning/ROADMAP.md`**, shaped like `ROADMAP.template.md`: at most
 `gsdf cfg phases_per_milestone` phases, each a `## Phase <id>: <name>` heading with a goal, a
@@ -33,7 +36,8 @@ Return 5 lines: the phases, the requirement count, the biggest risk.
 # Mode `extend`
 
 Input: a request in plain words. Add the fewest phases that deliver it after the last one,
-numbered on, same shape; new requirements under `## v1`, numbered on. Touch nothing that's there.
+numbered on, same shape; new requirements under `## v1`, numbered on, each with its `SDK:` line
+in a kit-linked project, as in roadmap mode. Touch nothing that's there.
 Return one line per new phase.
 
 # Mode `phase`
@@ -51,6 +55,11 @@ In a project linked to the plugin kit (`config.json` has `kit`), every plan that
 says "follow the `gsdf-sdk` skill (`.claude/skills/gsdf-sdk/SKILL.md`): look up every SDK name
 with its MCP tools (`mcp__gsdf-sdk__*`), or in the kit's `llms-full.txt` when they are not
 connected" — `gsdf lint` refuses it otherwise. Research the SDK the same way, never from memory.
+**SDK first** in such a project: before planning any piece, follow that skill's "Use what the
+SDK already does" (the requirement's `SDK:` line is a start, not the end). Every plan carries
+`## From the SDK`, filled from it: one item per thing the plan builds, the SDK piece it uses in
+backticks (header, class or function), or `searched: <queries> — nothing` for what is ours to
+build. `gsdf lint` refuses a plan without it.
 Mockups are self-contained HTML in `.planning/design/`, each a real variant.
 
 **2. Decompose.** 1–4 plans, fewer preferred; each plan is a cold start. Split only for truly

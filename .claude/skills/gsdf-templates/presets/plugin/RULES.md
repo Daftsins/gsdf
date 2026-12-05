@@ -24,9 +24,14 @@ P3. **No free normalisation in a comparator.** Gain and delay come from the refe
 P4. **Real-time safety is not negotiable**: no allocation, lock, file or network I/O on the
     audio thread (`ctest` includes the allocation test). Denormals flushed; NaN never reaches
     the output.
-P5. **Modules are versioned.** A bug fix in a shared module reaches every plugin; a change to how
-    it *sounds* is a new module version, so shipped plugins keep their sound until moved on purpose.
+P5. **A module's sound changes only on purpose.** A fix or change in a shared module reaches every
+    plugin, and an update may change a plugin's sound; its reference recording fails until it is
+    re-recorded with the maker's OK, so no sound changes by accident. No module versions.
     Every plugin's render-compare must pass before it ships with a new kit.
 P6. **Host quirks live in the shared core**, never in one plugin.
 P7. **Thresholds are measured, rounded outward, tightened when the code improves, never
     loosened** — and the file is listed under `protected` in config.json.
+P8. **SDK first: use as much of the SDK as we can, that's why we have it.** Before building
+    anything, follow "Use what the SDK already does" in the kit's `gsdf-sdk` skill: search the
+    SDK for it, build only what it lacks, and a general missing piece goes into the SDK, not
+    this project. Requirements and plans say what they took from the SDK.

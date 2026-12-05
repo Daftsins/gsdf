@@ -72,12 +72,12 @@ gsdf kit new "Name"   start a plugin (--instrument)  gsdf kit validate    every 
 gsdf kit tools        (re)download validators    gsdf kit install     copy the build into the plug-in folders
 ```
 
-**Your own core.** Your first plugin starts by building your **core**: your private backbone for
-every plugin you'll make — your DSP modules, the engine that wires them, the base GUI, session
-safety (old DAW sessions always load), a licensing slot, and a simple **Dev Bench** plugin where you
-patch modules and tune by ear, then export one file GSDF builds the release from. GSDF ships the
-blueprint and the workflow, never anyone's core: yours stays private. The first plugin costs more;
-every one after it reuses the core, so a fix or a new module reaches all of them (`gsdf core`).
+**One plugin.cpp, tuned by ear.** A plugin is one `src/plugin.cpp` on the SDK, using its DSP.
+You tune it by ear in the **Bench**: audio plays through the plugin, you move a setting, hear it,
+save. The settings go into a tuning file the release build bakes in, so buyers get a plugin like
+any other, never a settings file. **A private core is optional**: a private repo for parts you keep
+from the public (your own DSP such as hardware modelling, Bench extras, your look, your licensing),
+called from `plugin.cpp` like any SDK part (`gsdf core`).
 
 `/gsdf:new-project` does all of this for you when you describe a plugin.
 
