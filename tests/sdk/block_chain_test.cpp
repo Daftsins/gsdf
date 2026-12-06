@@ -1,4 +1,4 @@
-// BlockChain (<gsdf/block_chain.h>): GSDF Test's chain built from .gsdf text renders bit for bit as the same four
+// BlockChain (<gsdf/block_chain.h>): GSDF Test's graph built from .gsdf text renders bit for bit as the same four
 // gsdf::blocks structs wired by hand the way tests/plugins/test/plugin.cpp wires them, at every rate and block size of
 // the thresholds grid, live and offline, with a burst key and with none, at the defaults and at moved settings; its
 // latency is 28; a setSetting between two blocks changes the next block's first sample and nothing before.
@@ -92,13 +92,19 @@ struct HandWired {
   int nch_ = 2, maxBlock_ = 128;
 };
 
-// GSDF Test as a .gsdf: its control defaults, the ducker's fixed attack and release.
+// GSDF Test as a .gsdf: its graph (tests/plugins/test/plugin.cpp) at its control defaults, the ducker's fixed attack
+// and release.
 const char* kTestChain =
-    "{\"format\": 1, \"chain\": [\n"
-    "  {\"id\": \"mix\", \"block\": \"parallel\", \"settings\": {\"mix\": 0},\n"
-    "   \"wet\": [{\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}}]},\n"
-    "  {\"id\": \"out\", \"block\": \"gain\", \"settings\": {\"gain\": 0}},\n"
+    "{\"format\": 2, \"blocks\": [\n"
+    "  {\"id\": \"mix\", \"block\": \"dry_wet\", \"settings\": {\"mix\": 0}},\n"
+    "  {\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}},\n"
+    "  {\"id\": \"gain\", \"block\": \"gain\", \"settings\": {\"gain\": 0}},\n"
     "  {\"id\": \"duck\", \"block\": \"ducker\", \"settings\": {\"amount\": 0, \"attack\": 5, \"release\": 120}}\n"
+    "], \"wires\": [\n"
+    "  {\"from\": \"in\", \"to\": \"drive\"}, {\"from\": \"in\", \"to\": \"mix.dry\"},\n"
+    "  {\"from\": \"drive\", \"to\": \"mix.wet\"}, {\"from\": \"mix\", \"to\": \"gain\"},\n"
+    "  {\"from\": \"gain\", \"to\": \"duck\"}, {\"from\": \"in.sidechain\", \"to\": \"duck.key\"},\n"
+    "  {\"from\": \"duck\", \"to\": \"out\"}\n"
     "]}\n";
 
 struct Stimulus {
@@ -186,7 +192,7 @@ int main() {
               const Targets t = targetsFrom(p);
               chain->setSetting("mix", 0, t.mix[0]);
               chain->setSetting("drive", 0, t.drive[0]);
-              chain->setSetting("out", 0, t.outDb[0]);
+              chain->setSetting("gain", 0, t.outDb[0]);
               chain->setSetting("duck", 0, t.duck[0]);
               const std::vector<float> a = render(st, block, withKey, [&](gsdf::AudioBlock<float>& io,
                                                                           const gsdf::AudioBlock<float>* k, size_t) {
@@ -234,7 +240,7 @@ int main() {
       std::unique_ptr<gsdf::BlockChain> chain = gsdf::BlockChain::build(file.file, list);
       chain->prepare(specOf(rate, block, false));
       return render(st, block, false, [&](gsdf::AudioBlock<float>& io, const gsdf::AudioBlock<float>* k, size_t i) {
-        if (move && i == at) CHECK(chain->setSetting("out", 0, -12.0f));
+        if (move && i == at) CHECK(chain->setSetting("gain", 0, -12.0f));
         chain->process(io, k, false);
       });
     };
@@ -248,16 +254,20 @@ int main() {
     std::printf("  gain moved before sample %zu: %.9g -> %.9g\n", edge, still[edge], movedGain[edge]);
     // Read back: the slot holds the clamped value, and an unknown id or row is refused.
     std::unique_ptr<gsdf::BlockChain> chain = gsdf::BlockChain::build(file.file, list);
-    CHECK(chain->setSetting("out", 0, 40.0f));
-    CHECK(chain->settings().chain[1].settings[0] == 12.0f);
-    CHECK(!chain->setSetting("nowhere", 0, 1.0f) && !chain->setSetting("out", 1, 1.0f));
-    CHECK(chain->settings().chain[0].wet[0].settings[0] == 2.0f);
+    CHECK(chain->setSetting("gain", 0, 40.0f));
+    CHECK(chain->settings().blocks[2].settings[0] == 12.0f);
+    CHECK(!chain->setSetting("nowhere", 0, 1.0f) && !chain->setSetting("gain", 1, 1.0f));
+    CHECK(chain->settings().blocks[1].settings[0] == 2.0f);
+    // The rest of the read-back is the file: every block, its bypass, every wire as chainText writes it.
+    gsdf::ChainFile back = chain->settings();
+    back.blocks[2].settings[0] = 0.0f;
+    CHECK(gsdf::chainText(back, list) == gsdf::chainText(file.file, list));
   }
 
   // A file the chain cannot run is refused with the reason.
   {
     gsdf::ChainFile bad = file.file;
-    bad.chain[0].wet[0].block = "reverb";
+    bad.blocks[1].block = "reverb";
     std::string why;
     CHECK(gsdf::BlockChain::build(bad, list, &why) == nullptr && why.find("\"reverb\"") != std::string::npos);
   }

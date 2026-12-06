@@ -1834,11 +1834,15 @@ def cmd_kit_validate(pl, k, info):
 
 # clap-validator's param-set-events and param-set-no-cookies set every parameter to a random value from a
 # fixed seed and fail when none changed. A plugin whose ONLY parameter is two-state (the bypass of a GSDF effect
-# with no controls of its own, like GSDF Bench, or one on/off switch) can be handed its own value and fail while
-# it works. For
+# with no controls of its own, like GSDF Bench, or one on/off switch) is handed its own value: GSDF Bench failed both
+# on every run (2026-12-06) while clap-probe showed its bypass taking both values through flush and process. With the
+# owner's OK (STATE decision 2026-12-06), for
 # such a plugin `gsdf kit validate` runs those two tests' job here instead: the opposite value, through
 # flush and through process, with the parameter's cookie and with none, read back each time.
 CLAP_PARAM_IS_STEPPED, CLAP_EVENT_PARAM_VALUE = 1 << 0, 5
+# The one block the probe processes: the rate and size the SDK's own CLAP tests activate at
+# (plugin-kit/framework/sdk/tests: activate(48000.0, 1, 64)). The buffers are this size, and so is the block.
+PROBE_RATE, PROBE_FRAMES = 48000.0, 64
 LONE_SWITCH_TESTS = "^param-set-(events|no-cookies)$"
 
 def clap_binary(bundle):
@@ -1920,12 +1924,12 @@ def clap_probe(bundle):
             arr = (Buf * max(n, 1))()
             for i in range(n):
                 inf = PortInfo(); C.cast(aport, C.POINTER(Ports)).contents.get(pp, i, is_input, C.byref(inf))
-                chans = (C.POINTER(C.c_float) * max(inf.channels, 1))(*[(C.c_float * 64)() for _ in range(max(inf.channels, 1))])
+                chans = (C.POINTER(C.c_float) * max(inf.channels, 1))(*[(C.c_float * PROBE_FRAMES)() for _ in range(max(inf.channels, 1))])
                 keep.append(chans); arr[i] = Buf(chans, None, inf.channels, 0, 0)
             keep.append(arr); return arr, n
         for route in ("flush", "process"):
             if route == "process":
-                if not pl_.activate(pp, 48000.0, 1, 64): res["failures"].append("activate refused"); break
+                if not pl_.activate(pp, PROBE_RATE, 1, PROBE_FRAMES): res["failures"].append("activate refused"); break
                 if not pl_.start(pp): res["failures"].append("start_processing refused"); break
                 ins, nin = bufs(True); outs, nout = bufs(False)
             for cookie in (p["cookie"], None):
@@ -1935,7 +1939,7 @@ def clap_probe(bundle):
                 iev, oev = events(want, cookie)
                 if route == "flush": P.flush(pp, C.cast(C.pointer(iev), vp), C.cast(C.pointer(oev), vp))
                 else:
-                    pr = Proc(-1, 64, None, ins, outs, nin, nout, C.pointer(iev), C.pointer(oev))
+                    pr = Proc(-1, PROBE_FRAMES, None, ins, outs, nin, nout, C.pointer(iev), C.pointer(oev))
                     pl_.process(pp, C.cast(C.pointer(pr), vp))
                 got = read()
                 if got != want:

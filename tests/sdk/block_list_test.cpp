@@ -1,6 +1,6 @@
-// The block list (<gsdf/blocks.h>): the four SDK blocks with their rows, a good list judged good, three planted bad
-// lists each refused by name, a type registered from a static initialiser listed after the four, and every type's
-// runtime instance running.
+// The block list (<gsdf/blocks.h>): the four SDK blocks with their rows and input ports (the retired parallel out of
+// it), a good list judged good, four planted bad lists each refused by name, a type registered from a static
+// initialiser listed after the four, and every type's runtime instance running.
 #include <gsdf/blocks.h>
 
 #include <cmath>
@@ -39,19 +39,39 @@ int main() {
   const std::vector<const gsdf::BlockType*> list = gsdf::blockList();
   CHECK(kRegistered);
 
-  // The four SDK blocks first, in order, with their rows; the registered one after them.
+  // The four SDK blocks first, in order, with their rows; the registered one after them. The retired parallel is
+  // not in the list: a graph wires a dry_wet.
   CHECK(list.size() == 5);
   if (list.size() < 5) return 1;
-  const char* ids[] = {"gain", "tanh_saturator", "ducker", "parallel", "test_extra"};
+  const char* ids[] = {"gain", "tanh_saturator", "ducker", "dry_wet", "test_extra"};
   for (int i = 0; i < 5; ++i) CHECK(std::strcmp(list[(size_t) i]->id, ids[i]) == 0);
+  for (const gsdf::BlockType* t : list) CHECK(std::strcmp(t->id, "parallel") != 0);
   expectRow(list[0], 0, "gain", -60.0f, 12.0f, 0.0f);
   expectRow(list[1], 0, "drive", 1.0f, 20.0f, 2.0f);
   expectRow(list[2], 0, "amount", 0.0f, 100.0f, 60.0f);
   expectRow(list[2], 1, "attack", 0.1f, 100.0f, 5.0f);
   expectRow(list[2], 2, "release", 10.0f, 1000.0f, 120.0f);
+  // dry_wet carries the retired Parallel's row unchanged: a format-1 parallel converts with its setting and default.
   expectRow(list[3], 0, "mix", 0.0f, 100.0f, 0.0f);
-  CHECK(list[2]->keyed && !list[0]->keyed && !list[1]->keyed && !list[3]->keyed);
-  CHECK(list[3]->holdsWetChain && !list[0]->holdsWetChain && !list[1]->holdsWetChain && !list[2]->holdsWetChain);
+  {
+    const gsdf::ParamInfo& old = gsdf::blocks::Parallel::kSettings[0];  // deprecated: read here on purpose
+    CHECK(list[3]->numSettings == 1 && std::strcmp(list[3]->settings[0].id, old.id) == 0 &&
+          std::strcmp(list[3]->settings[0].label, old.label) == 0 && std::strcmp(list[3]->settings[0].unit, old.unit) == 0 &&
+          list[3]->settings[0].minValue == old.minValue && list[3]->settings[0].maxValue == old.maxValue &&
+          list[3]->settings[0].defaultValue == old.defaultValue);
+  }
+  CHECK(list[2]->keyed && !list[0]->keyed && !list[1]->keyed && !list[3]->keyed && !list[4]->keyed);
+  for (const gsdf::BlockType* t : list) CHECK(!t->holdsWetChain);
+  // Input ports: "in" for every block, "key" too for the ducker, "dry" and "wet" for dry_wet, which alone lines up its
+  // own first input; a registered type without ports of its own gets the default.
+  auto ports = [](const gsdf::BlockType* t) {
+    std::string s;
+    for (const char* p : gsdf::inputsOf(*t)) s += (s.empty() ? "" : ",") + std::string(p);
+    return s;
+  };
+  CHECK(ports(list[0]) == "in" && ports(list[1]) == "in" && ports(list[2]) == "in,key");
+  CHECK(ports(list[3]) == "dry,wet" && ports(list[4]) == "in");
+  for (int i = 0; i < 5; ++i) CHECK(list[(size_t) i]->alignsMainInput == (i == 3));
 
   // The real list is good.
   const std::string good = gsdf::blockListProblem(list);
@@ -89,8 +109,20 @@ int main() {
     CHECK(has(why, "\"bad_range\"") && has(why, "\"upside\"") && has(why, "minimum"));
   }
 
-  // Every type makes a runtime that prepares at its defaults and processes a block; only the parallel hands out
-  // a wet block.
+  // Planted: an input port with a dot in its name.
+  {
+    const char* const dotted[] = {"in", "side.chain"};
+    gsdf::BlockType t = {"dotted_port", "Dotted Port", kExtraRows, 1, false, false, &makeExtra};
+    t.inputs = dotted;
+    t.numInputs = 2;
+    std::vector<const gsdf::BlockType*> bad = list;
+    bad.push_back(&t);
+    const std::string why = gsdf::blockListProblem(bad);
+    std::printf("  planted dotted input: %s\n", why.c_str());
+    CHECK(has(why, "\"dotted_port\"") && has(why, "input 1") && has(why, "dot"));
+  }
+
+  // Every type makes a runtime that prepares at its defaults and processes a block; none hands out a wet block.
   gsdf::ProcessSpec spec;
   spec.sampleRate = 48000.0;
   spec.maximumBlockSize = 64;

@@ -25,24 +25,37 @@ constexpr double kBurstOnS = 0.05, kBurstPeriodS = 0.5, kBurstFirstS = 0.1;
 // Long enough for two bursts and their 120 ms release.
 constexpr double kSeconds = 0.8;
 
-// GSDF Test as a .gsdf (tests/plugins/test/plugin.cpp: its control defaults, the ducker's fixed attack and release).
+// GSDF Test as a .gsdf: its graph (tests/plugins/test/plugin.cpp) at its control defaults, the ducker's fixed attack
+// and release.
 const char* kTestChain =
-    "{\"format\": 1, \"chain\": [\n"
-    "  {\"id\": \"mix\", \"block\": \"parallel\", \"settings\": {\"mix\": 0},\n"
-    "   \"wet\": [{\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}}]},\n"
-    "  {\"id\": \"out\", \"block\": \"gain\", \"settings\": {\"gain\": 0}},\n"
+    "{\"format\": 2, \"blocks\": [\n"
+    "  {\"id\": \"mix\", \"block\": \"dry_wet\", \"settings\": {\"mix\": 0}},\n"
+    "  {\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}},\n"
+    "  {\"id\": \"gain\", \"block\": \"gain\", \"settings\": {\"gain\": 0}},\n"
     "  {\"id\": \"duck\", \"block\": \"ducker\", \"settings\": {\"amount\": 0, \"attack\": 5, \"release\": 120}}\n"
+    "], \"wires\": [\n"
+    "  {\"from\": \"in\", \"to\": \"drive\"}, {\"from\": \"in\", \"to\": \"mix.dry\"},\n"
+    "  {\"from\": \"drive\", \"to\": \"mix.wet\"}, {\"from\": \"mix\", \"to\": \"gain\"},\n"
+    "  {\"from\": \"gain\", \"to\": \"duck\"}, {\"from\": \"in.sidechain\", \"to\": \"duck.key\"},\n"
+    "  {\"from\": \"duck\", \"to\": \"out\"}\n"
     "]}\n";
-// The same with the gain moved to the front, at -12 dB.
+// The same with the gain moved to the front, at -12 dB: in -> gain, then the split, the mix and the ducker.
 const char* kGainFirst =
-    "{\"format\": 1, \"chain\": [\n"
-    "  {\"id\": \"out\", \"block\": \"gain\", \"settings\": {\"gain\": -12}},\n"
-    "  {\"id\": \"mix\", \"block\": \"parallel\", \"settings\": {\"mix\": 0},\n"
-    "   \"wet\": [{\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}}]},\n"
+    "{\"format\": 2, \"blocks\": [\n"
+    "  {\"id\": \"gain\", \"block\": \"gain\", \"settings\": {\"gain\": -12}},\n"
+    "  {\"id\": \"mix\", \"block\": \"dry_wet\", \"settings\": {\"mix\": 0}},\n"
+    "  {\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}},\n"
     "  {\"id\": \"duck\", \"block\": \"ducker\", \"settings\": {\"amount\": 0, \"attack\": 5, \"release\": 120}}\n"
+    "], \"wires\": [\n"
+    "  {\"from\": \"in\", \"to\": \"gain\"}, {\"from\": \"gain\", \"to\": \"drive\"},\n"
+    "  {\"from\": \"gain\", \"to\": \"mix.dry\"}, {\"from\": \"drive\", \"to\": \"mix.wet\"},\n"
+    "  {\"from\": \"mix\", \"to\": \"duck\"}, {\"from\": \"in.sidechain\", \"to\": \"duck.key\"},\n"
+    "  {\"from\": \"duck\", \"to\": \"out\"}\n"
     "]}\n";
-// A chain with no latency.
-const char* kGainOnly = "{\"format\": 1, \"chain\": [{\"id\": \"g\", \"block\": \"gain\", \"settings\": {\"gain\": -6}}]}";
+// A graph with no latency.
+const char* kGainOnly =
+    "{\"format\": 2, \"blocks\": [{\"id\": \"g\", \"block\": \"gain\", \"settings\": {\"gain\": -6}}],"
+    " \"wires\": [{\"from\": \"in\", \"to\": \"g\"}, {\"from\": \"g\", \"to\": \"out\"}]}";
 
 struct Stimulus {
   std::vector<float> l, r, key;
@@ -152,7 +165,7 @@ int main() {
         auto moveSettings = [](gsdf::BlockChain& c) {
           c.setSetting("mix", 0, 50.0f);
           c.setSetting("drive", 0, 10.0f);
-          c.setSetting("out", 0, -12.0f);
+          c.setSetting("gain", 0, -12.0f);
           c.setSetting("duck", 0, 60.0f);
         };
         std::unique_ptr<gsdf::BlockChain> alone = gsdf::BlockChain::build(fileA.file, list);

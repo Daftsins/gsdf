@@ -28,7 +28,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUNDLE_EXTS = (".clap", ".vst3", ".component")
-SDK_BLOCKS = ["gain", "tanh_saturator", "ducker", "parallel"]  # <gsdf/blocks.h> blockList(), in its order
+SDK_BLOCKS = ["gain", "tanh_saturator", "ducker", "dry_wet"]  # <gsdf/blocks.h> blockList(), in its order
 
 
 def core_files(name):
