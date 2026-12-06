@@ -8,3 +8,6 @@ plugin-kit/tools/
 
 # Build output of the test plugins (plugin-kit/framework/sdk/tests/plugins), configured at ./build.
 /build/
+
+# The code editor's clangd index.
+.cache/

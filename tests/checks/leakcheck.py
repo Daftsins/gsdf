@@ -83,8 +83,23 @@ def load_denylist():
     return words, None
 
 
-def scan_text(label, text, deny, findings, allow=frozenset(), used=None):
-    """label is a file or commit; one finding per rule per line, never the matched text."""
+def patch_files(text):
+    """{line number: (file, line without its diff marker)} for a commit's patch, so a line the owner
+    allowed in a file is the same allowed line when a commit adds or removes it in that file."""
+    out, cur = {}, None
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("diff --git "):
+            cur = line.rsplit(" b/", 1)[-1] if " b/" in line else None
+        elif line.startswith(("+++ ", "--- ")):
+            continue
+        elif cur and line[:1] in ("+", "-", " "):
+            out[n] = (cur, line[1:])
+    return out
+
+
+def scan_text(label, text, deny, findings, allow=frozenset(), used=None, files=None):
+    """label is a file or commit; one finding per rule per line, never the matched text.
+    files: for a commit, patch_files(text), so an allowed file line is recognised in history too."""
     low_cache = None
     for n, line in enumerate(text.splitlines(), 1):
         low_cache = line.lower()
@@ -93,10 +108,13 @@ def scan_text(label, text, deny, findings, allow=frozenset(), used=None):
                 findings.append(f"{label}:{n}: denylist entry #{i}")
         for name, rx in GENERIC:
             if rx.search(line):
-                key = (label, name, fingerprint(line))
-                if key in allow:
+                keys = [(label, name, fingerprint(line))]
+                if files and n in files:
+                    keys.append((files[n][0], name, fingerprint(files[n][1])))
+                hit = next((k for k in keys if k in allow), None)
+                if hit:
                     if used is not None:
-                        used.add(key)
+                        used.add(hit)
                     continue
                 findings.append(f"{label}:{n}: {name}")
 
@@ -142,7 +160,8 @@ def scan_history(repo, deny, findings, allow=frozenset(), used=None):
     rc, revs = git(repo, "rev-list", "--all")
     for rev in revs.decode().split():
         rc, patch = git(repo, "show", "--text", "--format=", "-m", rev)
-        scan_text(f"commit {rev[:10]}", patch.decode("utf-8", "replace"), deny, findings, allow, used)
+        text = patch.decode("utf-8", "replace")
+        scan_text(f"commit {rev[:10]}", text, deny, findings, allow, used, patch_files(text))
     return commits
 
 
@@ -247,11 +266,16 @@ def self_test():
         allow = os.path.join(t, "allow.txt")
         with open(allow, "w") as f:
             f.write(f"ex.txt | Linux home path | {fingerprint(ex)}  # example path\n")
+        sh(r3, "add", "ex.txt")
+        sh(r3, "commit", "-q", "-m", "an allowed line, committed")   # the same line in history is the same line
         allowed_ok = child(r3, None, allow).returncode == 0
         with open(os.path.join(r3, "ex.txt"), "w") as f:
             f.write(ex.replace("user", "someone") + "\n")
         o5 = child(r3, None, allow)
-        changed_fails = o5.returncode == 1 and "ex.txt:1: Linux home path" in o5.stdout and "stale entry" in o5.stdout
+        changed_fails = o5.returncode == 1 and "ex.txt:1: Linux home path" in o5.stdout
+        with open(os.path.join(t, "stale.txt"), "w") as f:
+            f.write(f"gone.txt | Linux home path | {fingerprint(ex)}\n")
+        stale_fails = "stale entry gone.txt" in child(r3, None, os.path.join(t, "stale.txt")).stdout
         with open(allow, "w") as f:
             f.write("ex.txt | denylist entry #1 | " + "0" * 16 + "\n")
         o6 = child(r3, None, allow)
@@ -259,9 +283,9 @@ def self_test():
         print(f"self-test: history hit={hist_hit} tree key={tree_hit} tree word={word_hit} binary hit={bin_hit} "
               f"unset still catches a key={unset_ok} clean passes={clean_ok} unset on a clean repo passes={unset_clean_ok} "
               f"unreadable list fails={missing_fails} allowed line passes={allowed_ok} changed line fails={changed_fails} "
-              f"private word not allowable={word_not_allowable}")
+              f"private word not allowable={word_not_allowable} stale entry fails={stale_fails}")
         ok = (hist_hit and tree_hit and word_hit and bin_hit and unset_ok and clean_ok and unset_clean_ok
-              and missing_fails and allowed_ok and changed_fails and word_not_allowable)
+              and missing_fails and allowed_ok and changed_fails and word_not_allowable and stale_fails)
         return 0 if ok else 1
 
 

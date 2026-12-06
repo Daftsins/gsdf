@@ -670,6 +670,65 @@ class Kit(unittest.TestCase):
             self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no From-the-SDK rule")
         finally: t.cleanup()
 
+    @unittest.skipUnless(shutil.which("cc"), "needs a C compiler to build the fixture plugins")
+    def test_clap_probe_proves_a_lone_switch_takes_a_value(self):
+        """clap-validator's param-set-events and param-set-no-cookies give each parameter a random value
+        from a fixed seed; a plugin whose ONLY parameter is two-state (a bypass, or any on/off switch) can
+        get its own value back, and the tests say 'did not change' about a switch that works. `gsdf kit
+        validate` runs them on every other plugin; on a lone switch it runs clap-probe in their place, which sets the opposite
+        value through flush and through process, with and without the cookie, and must catch a bypass
+        that takes nothing."""
+        inc = ROOT / "plugin-kit" / "framework" / "sdk" / "third_party" / "clap" / "include"
+        with tempfile.TemporaryDirectory() as d:
+            built = {}
+            for name, flags in (("works", []), ("ignores", ["-DIGNORE_EVENTS"])):
+                out = Path(d) / ("%s.clap" % name)
+                subprocess.run(["cc", "-shared", "-fPIC", "-I", str(inc), *flags, str(ROOT / "tests" / "fixtures" / "lone_bypass.c"),
+                                "-o", str(out)], check=True)
+                built[name] = out
+            r = subprocess.run([sys.executable, str(BIN), "kit", "clap-probe", str(built["works"])], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            got = json.loads(r.stdout)
+            self.assertTrue(got["lone_switch"], got)
+            self.assertEqual(got["switch_takes_values"], True, got)
+            r = subprocess.run([sys.executable, str(BIN), "kit", "clap-probe", str(built["ignores"])], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("did not take", r.stdout)
+
+    def test_cfg_with_only_a_name_reads_and_never_writes(self):
+        """`gsdf cfg <setting>` shows the value. Once it saved an empty string over the rebuild
+        command and told a bool setting it 'is on or off' instead of showing it."""
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"verify": {}, "rebuild": "make install", "review": True})
+            before = (t.pl / "config.json").read_text()
+            for k, want in (("rebuild", "make install"), ("review", "True")):
+                code, out = t.cli("cfg", k)
+                self.assertEqual((code, out.strip()), (0, want), k)
+            self.assertEqual((t.pl / "config.json").read_text(), before, "reading a setting wrote config.json")
+            self.assertEqual(t.cli("quick")[0], 0)
+            self.assertFalse((t.pl / "quick").exists() and any((t.pl / "quick").iterdir()), "bare `gsdf quick` started a task")
+        finally: t.cleanup()
+
+    def test_lint_from_the_sdk_names_a_real_piece_and_the_real_fault(self):
+        """A backticked placeholder is not an SDK piece: every SDK name carries gsdf (the gsdf::
+        namespace, <gsdf/…> headers, gsdf_* cmake helpers). A section written as prose is told it
+        has no list items, not that it is missing."""
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
+            base = PLAN.format(ph="01", pp="01", deps="[]")
+            cases = [("## From the SDK\n- filter: `TODO`\n", 1, "names no SDK piece"),
+                     ("## From the SDK\n- filter: `<what it builds>`\n", 1, "names no SDK piece"),
+                     ("## From the SDK\nThe gain uses gsdf::Gain.\n", 1, "has no list items"),
+                     ("## From the SDK\n- the plugin: `gsdf_add_plugin` (`GsdfSDKHelpers.cmake`)\n", 0, None)]
+            for sec, want, says in cases:
+                t.plan("01", "01", body=base.replace("## Try it", sec + "\n## Try it"))
+                code, out = t.cli("lint", "01")
+                self.assertEqual(code, want, "%s\n%s" % (sec, out))
+                if says: self.assertIn(says, out, sec)
+        finally: t.cleanup()
+
     def test_sdk_first_lives_in_the_kit_skill(self):
         """The SDK-first procedure (search by concept, use what exists, build only what is missing,
         a general piece goes into the SDK) lives in one place: the kit's own skill. Its Workflow
@@ -822,6 +881,15 @@ class Kit(unittest.TestCase):
             self.assertIn("no core yet", t.cli("core")[1])
             self.assertEqual(t.cli("core", "set", "acme", "CORE", "--path", str(core))[0], 0)
             self.assertEqual(t.cli("core", "path")[1].strip(), str(core.resolve()))
+            # a new core is a valid empty core: the build file the SDK requires is made, never overwritten
+            made = core / "gsdf-core.cmake"
+            self.assertTrue(made.is_file(), "core set makes gsdf-core.cmake in a folder without one")
+            self.assertIn("add_library(gsdf_core INTERFACE)", made.read_text())
+            made.unlink(); self.assertIn("gsdf-core.cmake MISSING", t.cli("core")[1])
+            made.write_text("# the maker's own\nadd_library(gsdf_core INTERFACE)\n")
+            self.assertNotIn("MISSING", t.cli("core")[1])
+            self.assertEqual(t.cli("core", "set", "acme", "CORE", "--path", str(core))[0], 0)
+            self.assertEqual(made.read_text(), "# the maker's own\nadd_library(gsdf_core INTERFACE)\n")
             g.save_config(t.pl, {"preset": "plugin", "verify": {}})
             t.cli("kit", "link")
             self.assertEqual(g.config(t.pl)["core"]["name"], "acme CORE")

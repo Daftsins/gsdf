@@ -35,9 +35,11 @@ patched copy of the Sonore SDK (`gsdf kit` shows it): one `src/plugin.cpp` build
 AU and a standalone app. Ask whether it's an effect or an instrument (recommend from the
 description).
 
-**A plugin is one `src/plugin.cpp` on the SDK** (presets/plugin-core/CORE-BLUEPRINT.md): its DSP
-comes from the SDK, and it is tuned by ear in the Bench, which writes a `.gsdf` tuning file that
-the release build bakes in. Buyers get a built plugin, never a tuning or config file. Never add an
+**A plugin is one `src/plugin.cpp` on the SDK** (presets/plugin-core/CORE-BLUEPRINT.md): its stages
+are the SDK's blocks (`<gsdf/blocks.h>`), and `tuning/current.gsdf` beside it is its effect chain at
+the control defaults. The user tunes by ear in GSDF Bench and saves versions beside it; when they name
+one, you apply it into `plugin.cpp` by the `gsdf-sdk` skill's "Tuning in the Bench" steps. The plugin
+never reads a `.gsdf` and buyers get a built plugin, never a tuning or config file. Never add an
 engine, a patch format or wrappers around SDK parts. A private core is optional: only when the
 user has their own DSP (e.g. hardware modelling), look or licensing to keep from the public. If
 `gsdf core` shows one, the plugin calls its parts like SDK parts; if the user wants one and has

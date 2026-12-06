@@ -543,17 +543,19 @@ KIT_SKILL_RE = re.compile(r"\b%s\b" % re.escape(KIT_SKILL))
 SDK_CODE = re.compile(r"(\.(c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|inl|cmake)|(^|/)CMakeLists\.txt)$", re.I)
 FROM_SDK = "From the SDK"  # kit-linked plans: per thing built, the SDK piece used, or what was searched and found missing
 SDK_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.+)$", re.M)
-SDK_USED = re.compile(r"`[^`\s][^`]*`")                       # a named header, class or function
+SDK_USED = re.compile(r"`[^`]*gsdf[^`]*`", re.I)             # an SDK name: gsdf:: namespace, <gsdf/…> header, gsdf_* cmake helper
 SDK_NONE = re.compile(r"searched:\s*\S.*\bnothing\b", re.I)   # the queries, then the verdict
 
 def from_sdk_errors(body):
     """Why a kit-linked plan's `## From the SDK` doesn't show the SDK was asked, or []."""
     sec = section(body, re.escape(FROM_SDK))
     items = SDK_ITEM.findall(sec)
+    if not items and re.search(r"^##\s+%s\s*$" % re.escape(FROM_SDK), body, re.M):
+        return ["'## %s' has no list items — write one `- <what it builds>: <SDK piece>` line per thing built" % FROM_SDK]
     if not items:
         return ["no '## %s' — list each thing this plan builds with the SDK piece it uses (`<gsdf/…>` header, class or "
                 "function, looked up with the `gsdf-sdk` MCP tools) or `searched: <queries> — nothing` when it is ours to build" % FROM_SDK]
-    return ["'## %s' item %r names no SDK piece in backticks and no `searched: <queries> — nothing`" % (FROM_SDK, i.strip())
+    return ["'## %s' item %r names no SDK piece in backticks (a gsdf:: name, <gsdf/…> header or gsdf_* helper) and no `searched: <queries> — nothing`" % (FROM_SDK, i.strip())
             for i in items if not (SDK_USED.search(i) or SDK_NONE.search(i))]
 
 def cmd_lint(pl, p):
@@ -971,7 +973,7 @@ def cmd_cfg(pl, a):
     k = a.key
     if k not in SET: raise GsdfError("unknown setting %s (one of: %s)" % (k, ", ".join(SET)))
     t = SET[k][0]
-    if a.value is None: return print(setting(pl, k))
+    if not a.value: return print(setting(pl, k))        # nargs="*" gives [] when absent, never None
     r = " ".join(a.value).strip()
     if t == "bool":
         if r.lower() not in ("on", "off", "true", "false", "yes", "no"): raise GsdfError("%s is on or off" % k)
@@ -988,7 +990,7 @@ def cmd_cfg(pl, a):
 
 def cmd_quick(pl, a):
     q = pl / "quick"
-    if a.slug is None:
+    if not a.slug:                                            # nargs="*": [] when absent
         return print("\n".join(sorted(d.name for d in q.glob("*") if d.is_dir())) if q.is_dir() else "")
     n = max([int(m.group(1)) for d in q.glob("*") if d.is_dir() and (m := re.match(r"^(\d+)-", d.name))] or [0]) + 1
     d = q / ("%03d-%s" % (n, slug(" ".join(a.slug)))); d.mkdir(parents=True)
@@ -1689,6 +1691,7 @@ def tool_path(name):
 
 def cmd_kit(a):
     import platform
+    if a.sub == "clap-probe": return cmd_kit_clap_probe(a.bundle)        # needs no kit: it loads one built .clap
     k = kit_root(); info = kit_info(k)
     if a.sub in (None, "status"):
         print("plugin kit: %s\nGSDF SDK %s (Apache-2.0, derived from the Sonore SDK at %s)" % (
@@ -1788,8 +1791,20 @@ def cmd_kit_validate(pl, k, info):
         else: print("PASS %s (%ds)" % (name, secs))
     cv, pv = tool_path("clap-validator"), tool_path("pluginval")
     for b in found.get("clap", []):
-        if cv: run("clap-validator " + b.name, '"%s" validate "%s"' % (cv, b))
-        else: fails += 1; print("FAIL clap-validator: not installed — gsdf kit tools")
+        if not cv: fails += 1; print("FAIL clap-validator: not installed — gsdf kit tools"); continue
+        pr = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "kit", "clap-probe", str(b)], capture_output=True, text=True, timeout=to)
+        try: probe = json.loads(pr.stdout[:pr.stdout.rindex("}") + 1])
+        except ValueError: probe = None
+        if probe is None:
+            fails += 1; print("FAIL clap-probe %s (exit %d): could not load it\n%s" % (b.name, pr.returncode, fail_excerpt(pr.stdout + pr.stderr, 20))); continue
+        if not probe["lone_switch"]:
+            run("clap-validator " + b.name, '"%s" validate "%s"' % (cv, b)); continue
+        # Its only parameter is one on/off switch: the validator's two value tests can't move it (see LONE_SWITCH_TESTS);
+        # every other test runs, and clap-probe does those two tests' job.
+        run("clap-validator " + b.name + ", value tests by clap-probe",
+            '"%s" validate -x "%s" "%s"' % (cv, LONE_SWITCH_TESTS, b))
+        if pr.returncode: fails += 1; print("FAIL clap-probe %s: %s" % (b.name, "; ".join(probe["failures"]) or "exit %d" % pr.returncode))
+        else: print("PASS clap-probe %s: its one on/off parameter takes a value through flush and process, with and without the cookie" % b.name)
     for b in found.get("vst3", []):
         if pv: run("pluginval " + b.name, '"%s" --strictness-level 10 --validate-in-process --validate "%s"' % (pv, b))
         else: fails += 1; print("FAIL pluginval: not installed — gsdf kit tools")
@@ -1817,6 +1832,128 @@ def cmd_kit_validate(pl, k, info):
     return 1 if fails else 0
 
 
+# clap-validator's param-set-events and param-set-no-cookies set every parameter to a random value from a
+# fixed seed and fail when none changed. A plugin whose ONLY parameter is two-state (the bypass of a GSDF effect
+# with no controls of its own, like GSDF Bench, or one on/off switch) can be handed its own value and fail while
+# it works. For
+# such a plugin `gsdf kit validate` runs those two tests' job here instead: the opposite value, through
+# flush and through process, with the parameter's cookie and with none, read back each time.
+CLAP_PARAM_IS_STEPPED, CLAP_EVENT_PARAM_VALUE = 1 << 0, 5
+LONE_SWITCH_TESTS = "^param-set-(events|no-cookies)$"
+
+def clap_binary(bundle):
+    """The loadable file of a .clap: the bundle's Contents/MacOS binary on macOS, the file itself elsewhere."""
+    b = Path(bundle)
+    if b.is_dir():
+        bins = sorted((b / "Contents" / "MacOS").glob("*"))
+        if not bins: raise GsdfError("%s has no Contents/MacOS binary" % b)
+        return bins[0]
+    return b
+
+def clap_probe(bundle):
+    """The parameters of the first plugin in a .clap and, for a lone two-state parameter, whether it takes a
+    value. Loads the plugin into this process: run it in a child (cmd_kit_validate does)."""
+    import ctypes as C
+    fn = C.CFUNCTYPE; vp, cp, u32, b_ = C.c_void_p, C.c_char_p, C.c_uint32, C.c_bool
+    class Ver(C.Structure): _fields_ = [("major", u32), ("minor", u32), ("revision", u32)]
+    class Entry(C.Structure): _fields_ = [("v", Ver), ("init", fn(b_, cp)), ("deinit", fn(None)), ("get_factory", fn(vp, cp))]
+    class Desc(C.Structure): _fields_ = [("v", Ver), ("id", cp)]
+    class Factory(C.Structure): _fields_ = [("count", fn(u32, vp)), ("desc", fn(C.POINTER(Desc), vp, u32)), ("create", fn(vp, vp, vp, cp))]
+    class Host(C.Structure): _fields_ = [("v", Ver), ("data", vp), ("name", cp), ("vendor", cp), ("url", cp), ("version", cp),
+                                         ("get_extension", fn(vp, vp, cp)), ("restart", fn(None, vp)), ("process", fn(None, vp)), ("callback", fn(None, vp))]
+    class Plugin(C.Structure): _fields_ = [("desc", vp), ("data", vp), ("init", fn(b_, vp)), ("destroy", fn(None, vp)),
+                                           ("activate", fn(b_, vp, C.c_double, u32, u32)), ("deactivate", fn(None, vp)),
+                                           ("start", fn(b_, vp)), ("stop", fn(None, vp)), ("reset", fn(None, vp)),
+                                           ("process", fn(C.c_int32, vp, vp)), ("get_extension", fn(vp, vp, cp)), ("main", fn(None, vp))]
+    class Info(C.Structure): _fields_ = [("id", u32), ("flags", u32), ("cookie", vp), ("name", C.c_char * 256), ("module", C.c_char * 1024),
+                                         ("min", C.c_double), ("max", C.c_double), ("default", C.c_double)]
+    class Params(C.Structure): _fields_ = [("count", fn(u32, vp)), ("info", fn(b_, vp, u32, C.POINTER(Info))),
+                                           ("value", fn(b_, vp, u32, C.POINTER(C.c_double))), ("v2t", vp), ("t2v", vp), ("flush", fn(None, vp, vp, vp))]
+    class PortInfo(C.Structure): _fields_ = [("id", u32), ("name", C.c_char * 256), ("flags", u32), ("channels", u32), ("type", cp), ("pair", u32)]
+    class Ports(C.Structure): _fields_ = [("count", fn(u32, vp, b_)), ("get", fn(b_, vp, u32, b_, C.POINTER(PortInfo)))]
+    class Header(C.Structure): _fields_ = [("size", u32), ("time", u32), ("space", C.c_uint16), ("type", C.c_uint16), ("flags", u32)]
+    class PValue(C.Structure): _fields_ = [("h", Header), ("param_id", u32), ("cookie", vp), ("note_id", C.c_int32),
+                                           ("port", C.c_int16), ("channel", C.c_int16), ("key", C.c_int16), ("value", C.c_double)]
+    class InEv(C.Structure): _fields_ = [("ctx", vp), ("size", fn(u32, vp)), ("get", fn(vp, vp, u32))]
+    class OutEv(C.Structure): _fields_ = [("ctx", vp), ("push", fn(b_, vp, vp))]
+    class Buf(C.Structure): _fields_ = [("d32", C.POINTER(C.POINTER(C.c_float))), ("d64", vp), ("channels", u32), ("latency", u32), ("const", C.c_uint64)]
+    class Proc(C.Structure): _fields_ = [("steady", C.c_int64), ("frames", u32), ("transport", vp), ("ins", C.POINTER(Buf)), ("outs", C.POINTER(Buf)),
+                                         ("n_in", u32), ("n_out", u32), ("in_ev", C.POINTER(InEv)), ("out_ev", C.POINTER(OutEv))]
+    path = str(clap_binary(bundle)).encode()
+    lib = C.CDLL(path.decode())
+    entry = Entry.in_dll(lib, "clap_entry")
+    if not entry.init(path): raise GsdfError("%s: clap_entry.init refused" % bundle)
+    keep = []                                                   # callbacks must outlive every call into the plugin
+    def cb(t, f): c = t(f); keep.append(c); return c
+    fac = C.cast(entry.get_factory(b"clap.plugin-factory"), C.POINTER(Factory)).contents
+    host = Host(Ver(1, 2, 0), None, b"gsdf clap-probe", b"gsdf", b"", b"1",
+                cb(fn(vp, vp, cp), lambda h, i: None), cb(fn(None, vp), lambda h: None), cb(fn(None, vp), lambda h: None), cb(fn(None, vp), lambda h: None))
+    pp = fac.create(C.cast(C.pointer(fac), vp), C.cast(C.pointer(host), vp), fac.desc(C.cast(C.pointer(fac), vp), 0).contents.id)
+    if not pp: raise GsdfError("%s: the factory created no plugin" % bundle)
+    pl_ = C.cast(pp, C.POINTER(Plugin)).contents
+    if not pl_.init(pp): raise GsdfError("%s: plugin init refused" % bundle)
+    ext = pl_.get_extension(pp, b"clap.params")
+    params = []
+    if ext:
+        P = C.cast(ext, C.POINTER(Params)).contents
+        for i in range(P.count(pp)):
+            inf = Info()
+            if P.info(pp, i, C.byref(inf)):
+                params.append({"id": inf.id, "flags": inf.flags, "cookie": inf.cookie, "name": inf.name.decode(errors="replace"),
+                               "min": inf.min, "max": inf.max})
+    # one two-state parameter, bypass or any other on/off switch: the validator's draw can only be its own value
+    lone = (len(params) == 1 and params[0]["flags"] & CLAP_PARAM_IS_STEPPED and params[0]["max"] - params[0]["min"] == 1.0)
+    res = {"params": [{k: v for k, v in p.items() if k != "cookie"} for p in params], "lone_switch": bool(lone), "switch_takes_values": None, "failures": []}
+    if lone:
+        p = params[0]
+        def read():
+            v = C.c_double(-1.0); return v.value if P.value(pp, p["id"], C.byref(v)) else None
+        def events(value, cookie):
+            ev = PValue(Header(C.sizeof(PValue), 0, 0, CLAP_EVENT_PARAM_VALUE, 0), p["id"], cookie, -1, -1, -1, -1, value)
+            keep.append(ev)
+            iev = InEv(None, cb(fn(u32, vp), lambda l: 1), cb(fn(vp, vp, u32), lambda l, i: C.cast(C.pointer(ev), vp).value))
+            oev = OutEv(None, cb(fn(b_, vp, vp), lambda l, e: True))
+            keep.extend([iev, oev]); return iev, oev
+        aport = pl_.get_extension(pp, b"clap.audio-ports")
+        def bufs(is_input):
+            n = C.cast(aport, C.POINTER(Ports)).contents.count(pp, is_input) if aport else 0
+            arr = (Buf * max(n, 1))()
+            for i in range(n):
+                inf = PortInfo(); C.cast(aport, C.POINTER(Ports)).contents.get(pp, i, is_input, C.byref(inf))
+                chans = (C.POINTER(C.c_float) * max(inf.channels, 1))(*[(C.c_float * 64)() for _ in range(max(inf.channels, 1))])
+                keep.append(chans); arr[i] = Buf(chans, None, inf.channels, 0, 0)
+            keep.append(arr); return arr, n
+        for route in ("flush", "process"):
+            if route == "process":
+                if not pl_.activate(pp, 48000.0, 1, 64): res["failures"].append("activate refused"); break
+                if not pl_.start(pp): res["failures"].append("start_processing refused"); break
+                ins, nin = bufs(True); outs, nout = bufs(False)
+            for cookie in (p["cookie"], None):
+                before = read()
+                if before is None: res["failures"].append("get_value refused"); continue
+                want = p["min"] if before == p["max"] else p["max"]
+                iev, oev = events(want, cookie)
+                if route == "flush": P.flush(pp, C.cast(C.pointer(iev), vp), C.cast(C.pointer(oev), vp))
+                else:
+                    pr = Proc(-1, 64, None, ins, outs, nin, nout, C.pointer(iev), C.pointer(oev))
+                    pl_.process(pp, C.cast(C.pointer(pr), vp))
+                got = read()
+                if got != want:
+                    res["failures"].append("%s %s cookie: set %g, read back %s" % (route, "with the" if cookie else "with no", want, got))
+            if route == "process": pl_.stop(pp); pl_.deactivate(pp)
+        res["switch_takes_values"] = not res["failures"]
+    pl_.destroy(pp); entry.deinit()
+    return res
+
+def cmd_kit_clap_probe(bundle):
+    r = clap_probe(bundle)
+    print(json.dumps(r, indent=1))
+    if r["lone_switch"] and not r["switch_takes_values"]:
+        print("the switch did not take a value: " + "; ".join(r["failures"]))
+        return 1
+    return 0
+
+
 # =====================================================================================
 # The user's optional private core — their own DSP, look, licensing (CORE-BLUEPRINT.md). GSDF only
 # remembers where it is; it never ships a core's code.
@@ -1833,6 +1970,18 @@ def cmd_core(a):
         d = Path(a.path).expanduser().resolve()
         if not d.is_dir(): raise GsdfError("%s is not a folder" % d)
         write(CORE_FILE, json.dumps({"name": " ".join(a.name), "path": str(d)}, indent=2) + "\n")
+        # The SDK stops a build whose registered core has no gsdf-core.cmake (CORE-BLUEPRINT, the
+        # contract), so a core starts as a valid empty one; the maker's own file is never touched.
+        cm = d / "gsdf-core.cmake"
+        if not cm.exists():
+            write(cm, "# How this core reaches GSDF plugins and the Bench (CORE-BLUEPRINT.md, the contract).\n"
+                      "# Made by `gsdf core set` as an empty core; yours to extend.\n"
+                      "add_library(gsdf_core INTERFACE)\n"
+                      "# plugin.cpp includes <core>/part.h from here: include/<core>/part.h\n"
+                      "target_include_directories(gsdf_core INTERFACE \"${CMAKE_CURRENT_LIST_DIR}/include\")\n"
+                      "# .cpp files that call gsdf::registerBlocks / gsdf::registerBenchExtras, built into the Bench\n"
+                      "set(GSDF_CORE_BENCH_SOURCES \"\")\n")
+            print("made %s (an empty core: add your parts under include/)" % cm)
         return print("your core: %s at %s — every new plugin builds on it" % (" ".join(a.name), d))
     c = core_info()
     if a.sub == "path":
@@ -1841,6 +1990,8 @@ def cmd_core(a):
     if not c: return print("no core yet — plugins use the SDK alone; a core is optional, for private DSP, look or licensing (preset plugin-core)")
     ok = Path(c["path"]).is_dir()
     print("core: %s\npath: %s%s\ncommit: %s" % (c["name"], c["path"], "" if ok else "  (MISSING)", core_commit(c["path"])[:12] or "(not a git repo yet)"))
+    if ok and not (Path(c["path"]) / "gsdf-core.cmake").exists():
+        print("build file: gsdf-core.cmake MISSING — every plugin build stops until it exists; `gsdf core set` again makes an empty one")
 
 
 # =====================================================================================
@@ -2039,6 +2190,7 @@ def build_parser():
     kss.add_parser("link", help="wire this project to the kit: MCP server, skill, kit version, validate step")
     kss.add_parser("validate", help="clap-validator, pluginval 10 and auval on every built bundle")
     kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders")
+    kss.add_parser("clap-probe", help="a .clap's parameters; for a lone on/off one, that it takes a value (validate uses it)").add_argument("bundle")
     add("statusline", "Claude Code status line")
     add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "context", "session"])
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")

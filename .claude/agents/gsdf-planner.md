@@ -58,7 +58,7 @@ connected" — `gsdf lint` refuses it otherwise. Research the SDK the same way, 
 **SDK first** in such a project: before planning any piece, follow that skill's "Use what the
 SDK already does" (the requirement's `SDK:` line is a start, not the end). Every plan carries
 `## From the SDK`, filled from it: one item per thing the plan builds, the SDK piece it uses in
-backticks (header, class or function), or `searched: <queries> — nothing` for what is ours to
+backticks by its gsdf name (`gsdf::` class or function, `<gsdf/…>` header, `gsdf_*` cmake helper), or `searched: <queries> — nothing` for what is ours to
 build. `gsdf lint` refuses a plan without it.
 Mockups are self-contained HTML in `.planning/design/`, each a real variant.
 
