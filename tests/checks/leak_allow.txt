@@ -2,13 +2,13 @@
 # Each entry: <file or commit> | <rule> | <fingerprint of that line's text>. Changing the line, or a new hit,
 # fails the check again; an entry that matches nothing fails as stale. Private words can never be allowed.
 # Every entry below is a made-up example path (me, u, x, user, José, ...) in SDK tests, comments or test_core.py.
-commit 67cb681b78 | macOS home path | a941c9ccf579de25
-commit 91a5e65ff2 | Linux home path | 2a511e6d74741146
-commit 91a5e65ff2 | Windows home path | cbea6cc329887a2e
-commit a3b85983d8 | Linux home path | 3358232084a69963
-commit a3b85983d8 | Windows home path | 5a57b60c5e5de072
-commit bcab44d362 | Linux home path | 3358232084a69963
-commit bcab44d362 | Windows home path | 5a57b60c5e5de072
+commit c0855db758 | macOS home path | a941c9ccf579de25
+commit fde2c26a2a | Linux home path | 2a511e6d74741146
+commit fde2c26a2a | Windows home path | cbea6cc329887a2e
+commit 8f30df5501 | Linux home path | 3358232084a69963
+commit 8f30df5501 | Windows home path | 5a57b60c5e5de072
+commit c9ac7ca33a | Linux home path | 3358232084a69963
+commit c9ac7ca33a | Windows home path | 5a57b60c5e5de072
 plugin-kit/framework/sdk/cmake/GsdfSDKHelpers.cmake | Windows home path | ba408e6f2517c921
 plugin-kit/framework/sdk/include/gsdf/gfx/window_x11.h | Linux home path | a975a7f510aa07bc
 plugin-kit/framework/sdk/tests/new_plugin.cmake | Windows home path | 1387c6639624b2fb
