@@ -178,6 +178,13 @@ class Routing(unittest.TestCase):
             ("all done", ["01", "02"], lambda t: (t.approve("01"), t.skip("02")), "milestone-done"),
             ("1.x dir spelling routes to migrate", ["2.1"], lambda t: (t.pl / "phases" / "2.1-x").mkdir(), "migrate"),
             ("1.x project without state.json", ["01"], lambda t: (t.plan("01"), (t.pl / "state.json").unlink()), "migrate"),
+            # 1.x signals with no phase dirs at all (an old project whose phases all went to milestones/)
+            ("1.x STATE.md front matter", ["01"], lambda t: g.write(t.pl / "STATE.md", "---\ncurrent_phase: 01\npercent: 40\n---\n# State\n"), "migrate"),
+            ("1.x STATE.md phase key", [], lambda t: g.write(t.pl / "STATE.md", "---\nphase: 32\n---\n# State\n"), "migrate"),
+            ("1.x config key", ["01"], lambda t: g.save_config(t.pl, {"verify": {}, "commit_docs": True}), "migrate"),
+            ("1.x checklist with open work and no heading", [], lambda t: g.write(t.pl / "ROADMAP.md", "# Roadmap\n\n- [x] Phase 1: A\n- [ ] Phase 2: B\n"), "migrate"),
+            ("2.0 STATE.md mentioning percent in prose", ["01"], lambda t: g.write(t.pl / "STATE.md", "# State\n\npercent: of the bundle sold\n"), "plan 01"),
+            ("closed checklist only is a closed milestone", [], lambda t: g.write(t.pl / "ROADMAP.md", "# Roadmap\n\n- [x] Phase 1: A\n<details>\n<summary>✅ v1.0 — SHIPPED</summary>\n\n- [ ] Phase 5: Later (deferred)\n\n</details>\n"), "new-project"),
         ]
         for name, order, setup, want in cases:
             with self.subTest(name): self.run_case(order, setup, want)
@@ -499,6 +506,49 @@ class Migrate(unittest.TestCase):
             self.assertIn("Phase 01: Old", (t.pl / "milestones" / "migrated-roadmap-history.md").read_text())
             self.assertEqual(g.mstate(t.pl).get("active"), "", "a pointer at an archived phase must not survive")
             self.assertEqual(t.next(), "iterate 22")
+        finally: t.cleanup()
+
+    SHIPPED_HISTORY = ("# Roadmap\n\n## Milestones\n\n- ✅ **v1.0 MVP** — Phases 1-8 (shipped)\n\n## Phases\n\n"
+        "<details>\n<summary>✅ v1.0 MVP (Phases 1-8) — SHIPPED</summary>\n\n- [x] Phase 1: Foundation (4 plans)\n"
+        "- [ ] Phase 5: Performance and Launch (deferred — PERF-01..04 pending)\n- [x] Phase 6: Homepage (2 plans)\n\n</details>\n\n"
+        "### Standalone Phases\n\n- [x] Phase 14: Bug Report Page (2 plans) — 2026-03-19\n"
+        "- [x] Phase 1 (standalone): Product Categories (7 plans) — 2026-04-08\n\n"
+        "<details>\n<summary>✅ v6.0 Theme Independence (Phases 30-32) — SHIPPED 2026-08-04</summary>\n\n"
+        "- [x] Phase 32: Backup and Retire Divi (6/6 plans) — completed 2026-08-04\n\n</details>\n\n"
+        "### Phase 1 (standalone): product categories\n\n**Goal:** g\n\n## Next Milestone\n\nNot yet defined.\n")
+
+    def test_shipped_checklist_history_is_a_closed_milestone(self):   # shape: a real website project, 2026-12-08
+        t = self._mig(self.SHIPPED_HISTORY, {}, state="---\nphase: 32\npercent: 100\n---\n# State\n")
+        try:
+            self.assertEqual([str(p.id) for p in g.phases(t.pl)], [], "finished history and deferred items of shipped milestones are not current work")
+            self.assertEqual(g.mstate(t.pl).get("active"), "", "a pointer at a finished phase must not survive")
+            self.assertEqual(t.next(), "new-project")
+        finally: t.cleanup()
+
+    def test_open_checklist_items_become_phases_once(self):
+        rm = ("# Roadmap\n\n<details>\n<summary>v2.0 (in progress)</summary>\n\n- [x] Phase 1: Old\n- [x] Phase 1 (standalone): Older\n"
+              "- [ ] Phase 3: Open in an unshipped block\n\n</details>\n\n- [ ] Phase 4: Open\n- [x] Phase 2: Done with a dir\n")
+        t = self._mig(rm, {"02-done": {"02-01-PLAN.md": "x", "02-01-SUMMARY.md": "---\nstatus: complete\n---\n"}})
+        try:
+            self.assertEqual([str(p.id) for p in g.phases(t.pl)], ["03", "04", "02"], "open items and finished ones with work on disk; no duplicate 01")
+            self.assertEqual(t.next(), "plan 03")
+        finally: t.cleanup()
+
+    def test_open_checklist_item_without_heading_next_to_headings(self):
+        rm = "# Roadmap\n\n- [x] Phase 1: A\n- [ ] Phase 2: B\n- [ ] Phase 3: C\n\n## Phase 03: C\n**Goal:** g\n"
+        t = self._mig(rm, {})
+        try:
+            self.assertEqual([str(p.id) for p in g.phases(t.pl)], ["02", "03"], "open work listed only in the checklist is kept, in checklist order")
+        finally: t.cleanup()
+
+    def test_same_id_open_twice_is_a_conflict(self):
+        t = Tree(order=[])
+        try:
+            g.write(t.pl / "ROADMAP.md", "# Roadmap\n\n- [ ] Phase 1: A\n- [ ] Phase 1 (standalone): B\n")
+            before = t.snapshot()
+            code, out = t.cli("migrate", "--apply")
+            self.assertNotEqual(code, 0, out); self.assertIn("CONFLICT", out)
+            self.assertEqual(t.snapshot(), before, "a conflict changes nothing")
         finally: t.cleanup()
 
     def test_1x_project_becomes_clean(self):

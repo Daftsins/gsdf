@@ -252,6 +252,9 @@ def needs_migrate(pl):
     if any("migrate" in e for e in de): return "phase folders in the 1.x layout"
     _, re_ = roadmap(pl)
     if any("migrate" in e for e in re_): return "ROADMAP headings in the 1.x spelling"
+    if legacy_state_keys(read(pl / "STATE.md")): return "STATE.md front matter holds 1.x position keys"
+    if any(k in config(pl) for k in LEGACY_CFG_KEYS): return "config.json holds 1.x keys"
+    if open_unheaded(read(pl / "ROADMAP.md")): return "ROADMAP checklist lists open phases with no heading"
     return ""
 
 VERB = {"unplanned": "plan", "planned": "execute", "executing": "execute", "blocked": "blocked", "executed": "iterate"}
@@ -1088,16 +1091,36 @@ def migrate_dirs(pl):
         if new != d.name: acts.append(("phases/%s → %s" % (d.name, new), lambda d=d, new=new: d.rename(d.parent / new)))
     return acts
 
+LEGACY_STATE_KEYS = ("current_phase", "current_phase_name", "completed_phases", "total_phases", "percent", "completed_plans", "total_plans", "phase")
+LEGACY_CFG_KEYS = ("project_code", "commit_docs", "standalone_target", "ui_dir")
+def legacy_state_keys(st):
+    """1.x kept the position in STATE.md's front matter; 2.0 keeps it in state.json. Only the
+    front matter counts: the body is human notes and may say anything."""
+    e = st.find("\n---", 3) if st.startswith("---") else -1
+    return e > 0 and any(re.search(r"^[ \t]*%s:" % k, st[:e], re.M) for k in LEGACY_STATE_KEYS)
+
+CLOSED_BLOCK = re.compile(r"<details>(.*?)</details>", re.S | re.I)
+CLOSED_SUMMARY = re.compile(r"<summary>[^\n]*?(✅|\bshipped\b|\bcompleted?\b)[^\n]*?</summary>", re.I)
 CHECK_LINE = re.compile(r"^[ \t]*[-*][ \t]*\[([^\]]?)\][ \t]*\**[ \t]*Phases?[ \t]+(\d+(?:\.\d+)*)\**[ \t]*[:–—-]?[ \t]*\**([^\n]*)", re.M)
 def checklist(rt):
-    """1.x ROADMAP checklists: [(PhaseId, done, name)] in document order."""
+    """1.x ROADMAP checklists: [(PhaseId, done, name)] in document order. An item inside a
+    collapsed milestone marked shipped (`<details><summary>✅ v1.0 … SHIPPED</summary>`) is
+    done whatever its box says: that milestone closed, and what it left open was deferred out
+    of it (GSD's complete-milestone collapses each shipped milestone this way)."""
+    closed = [m.span() for m in CLOSED_BLOCK.finditer(rt) if CLOSED_SUMMARY.search(m.group(1))]
     out = []
     for m in CHECK_LINE.finditer(rt):
         p = try_pid(m.group(2))
         if not p: continue
         name = re.split(r"\*\*|\s[-–—]\s", m.group(3).strip())[0].strip(" *:") or "phase %s" % p
-        out.append((p, m.group(1) in ("x", "X", "✅"), name))
+        shut = any(a <= m.start() < b for a, b in closed)
+        out.append((p, m.group(1) in ("x", "X", "✅") or shut, name))
     return out
+
+def open_unheaded(rt):
+    """Open checklist items with no phase heading: work a 1.x roadmap holds only as a line."""
+    heads = {try_pid(m.group(2)) for m in LOOSE_HEAD.finditer(rt)}
+    return [(p, n) for p, d, n in checklist(rt) if not d and p not in heads]
 
 def migrate_structure(pl):
     """Pass 2: ROADMAP holds the CURRENT milestone; history moves to milestones/.
@@ -1112,17 +1135,25 @@ def migrate_structure(pl):
     heads = [(p, m) for p, m in heads if p]
     hid = {p for p, _ in heads}
     cl = checklist(rt); cdone = {p: d for p, d, _ in cl}; cname = {p: n for p, _, n in cl}
-    if not heads and cl:
-        # A checklist-only ROADMAP IS the roadmap: give every item a heading first, so nothing
-        # it lists is mistaken for an orphan and archived.
-        add = "\n\n## Phase details (added by gsdf migrate)\n\n" + "\n".join("### Phase %s: %s\n" % (p, n) for p, _, n in cl)
-        acts.append(("ROADMAP.md: only a checklist — add %d phase headings from it" % len(cl),
-                     lambda add=add: write(pl / "ROADMAP.md", read(pl / "ROADMAP.md").rstrip("\n") + add + "\n")))
-        hid = {p for p, _, _ in cl}
     dirs = {}
     for d in sorted(root.iterdir()) if root.is_dir() else []:
         m = LOOSE_DIR.match(d.name) if (d.is_dir() and not d.is_symlink()) else None
         if m and try_pid(m.group(1)): dirs.setdefault(PhaseId(m.group(1)), d)
+    # A checklist item is current work if it is open, or (in a checklist-only ROADMAP, which IS
+    # the roadmap) if its work is still in phases/. A finished item with nothing on disk is
+    # history: its checklist line already records it, and giving it a heading would bring it
+    # back as an unplanned phase (and two milestones' "Phase 1" would collide).
+    want = [(p, n) for p, d, n in cl if p not in hid and (not d or (not heads and p in dirs))]
+    seen = {}
+    for p, n in want:
+        if p in seen:
+            acts.append(("CONFLICT the ROADMAP checklist lists phase %s twice as current work ('%s' and '%s') — renumber or close one by hand, then rerun" % (p, seen[p], n), None))
+        seen.setdefault(p, n)
+    if not heads and seen:
+        add = "\n\n## Phase details (added by gsdf migrate)\n\n" + "\n".join("### Phase %s: %s\n" % (p, n) for p, n in seen.items())
+        acts.append(("ROADMAP.md: only a checklist — add %d phase heading(s) for its current work" % len(seen),
+                     lambda add=add: write(pl / "ROADMAP.md", read(pl / "ROADMAP.md").rstrip("\n") + add + "\n")))
+        hid = hid | set(seen)
     archived = {PhaseId(m.group(1)) for d in (pl / "milestones").rglob("*") if d.is_dir() and (m := LOOSE_DIR.match(d.name)) and try_pid(m.group(1))} if (pl / "milestones").is_dir() else set()
     def done_dir(p, d):
         fs = list(d.iterdir())
@@ -1160,6 +1191,15 @@ def migrate_structure(pl):
                 bm = next((m for m in LOOSE_HEAD.finditer(t) if try_pid(m.group(2)) == before), None) if before else None
                 write(pl / "ROADMAP.md", t[:bm.start()] + h + t[bm.start():] if bm else t.rstrip("\n") + "\n\n" + h)
             acts.append(("ROADMAP.md: phases/%s is open but has no heading — add `Phase %s: %s`%s" % (d.name, p, nm, " before Phase %s" % later[0] if later else " at the end"), ins))
+            hid = hid | {p}
+    for p, nm in seen.items():                     # open work held only as a checklist line
+        if p in hid: continue
+        later = [q for q in order[order.index(p) + 1:] if q in hid]
+        def ins(p=p, nm=nm, before=later[0] if later else None):
+            t = read(pl / "ROADMAP.md"); h = "### Phase %s: %s\n\n**Goal:** (added by gsdf migrate — fill in)\n\n" % (p, nm)
+            bm = next((m for m in LOOSE_HEAD.finditer(t) if try_pid(m.group(2)) == before), None) if before else None
+            write(pl / "ROADMAP.md", t[:bm.start()] + h + t[bm.start():] if bm else t.rstrip("\n") + "\n\n" + h)
+        acts.append(("ROADMAP.md: the checklist lists open phase %s with no heading — add `Phase %s: %s`%s" % (p, p, nm, " before Phase %s" % later[0] if later else " at the end"), ins))
     return acts
 
 def migrate_content(pl):
@@ -1228,15 +1268,15 @@ def migrate_content(pl):
         if act and PhaseId(act) not in {try_pid(x.group(2)) for x in LOOSE_HEAD.finditer(read(pl / "ROADMAP.md"))}: act = ""
         acts.append(("state.json: create (active phase %s)" % (PhaseId(act) if act else "from routing"),
                      lambda act=act: save_mstate(pl, {"active": str(PhaseId(act)) if act else "", "mode": "idle", "since": now()})))
-    legacy = ("current_phase", "current_phase_name", "completed_phases", "total_phases", "percent", "completed_plans", "total_plans", "phase")
-    if st.startswith("---") and st.find("\n---", 3) > 0 and any(re.search(r"^[ \t]*%s:" % k, st[:st.find("\n---", 3)], re.M) for k in legacy):
+    legacy = LEGACY_STATE_KEYS
+    if legacy_state_keys(st):
         def strip_state():
             t = read(pl / "STATE.md"); e = t.find("\n---", 3)
             head = "\n".join(l for l in t[3:e].splitlines() if not re.match(r"^[ \t]*(%s):" % "|".join(legacy), l))
             write(pl / "STATE.md", ("---" + head + t[e:]) if head.strip() else t[e + 4:].lstrip("\n"))
         acts.append(("STATE.md: drop machine keys (phase/percent/…) — STATE.md is human notes now; state.json holds position", strip_state))
     cfg = config(pl)
-    drop = [k for k in ("project_code", "commit_docs", "standalone_target", "ui_dir") if k in cfg]
+    drop = [k for k in LEGACY_CFG_KEYS if k in cfg]
     jv = [k for k in (cfg.get("verify") or {}) if k == "plugin_release" and isinstance(cfg["verify"][k], str)]
     if drop or jv or "preset" not in cfg:
         def fixcfg():
@@ -2118,7 +2158,7 @@ def cmd_hook(name):
             if pl:
                 v, p, why = route(pl)
                 print("gsdf: next is `%s%s` (%s). `gsdf state` for more." % (v, " " + str(p.id) if p else "", why))
-                if (pl / "STATE.md").exists() and re.search(r"^[ \t]*(current_phase|percent):", read(pl / "STATE.md"), re.M):
+                if v == "migrate":
                     print("gsdf: this project is in the 1.x format — run `gsdf migrate` and show the user the dry run.")
     except Exception:
         return 0
