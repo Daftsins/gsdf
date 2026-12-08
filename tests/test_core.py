@@ -528,7 +528,8 @@ class Commands(unittest.TestCase):
     def test_free_text_commands_do_not_swallow_subcommands(self):
         t = Tree(order=["01"])
         try:
-            t.cli("note", "DECISION:", "black", "ground", "everywhere"); t.cli("defer", "phone", "layout", "later")
+            self.assertEqual(t.cli("note", "DECISION: black ground everywhere")[0], 0, "a quoted sentence is one argument, many words")
+            self.assertEqual(t.cli("defer", "phone", "layout", "later")[0], 0)
             before = (t.pl / "STATE.md").read_text()
             for cmd in ("note", "defer"):
                 code, out = t.cli(cmd, "list"); self.assertEqual(code, 0, out)

@@ -1032,7 +1032,7 @@ LIST_WORDS = ("list", "show", "ls")
 def free_text(cmd, words):
     """note/defer/bug take free text, so `gsdf note list` once recorded a decision 'list'.
     One word is never a decision, a deferral or a bug report."""
-    if len(words) == 1:
+    if len(" ".join(words).split()) == 1:          # words, not arguments: a quoted sentence is one argument
         if cmd == "bug": raise GsdfError("say what you ran, what you expected and what happened; open reports: gsdf bugs")
         raise GsdfError("one word is not a %s — write the whole sentence (gsdf %s list shows them)" % ("decision" if cmd == "note" else "deferral", cmd))
     return " ".join(words)
@@ -2419,7 +2419,7 @@ def main(argv):
     if c == "rules": return cmd_rules(pl)
     pl = pl or need()
     if c == "migrate": sys.exit(cmd_migrate(pl, a.apply))
-    if c in ("note", "defer") and len(a.text) == 1 and a.text[0].lower() in LIST_WORDS:
+    if c in ("note", "defer") and " ".join(a.text).strip().lower() in LIST_WORDS:
         return print(section(read(pl / "STATE.md"), "Decisions" if c == "note" else "Deferred") or "(none)")
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the
     # long runners (verify, red, rebuild, fix's checks) hold it only around their own writes,
