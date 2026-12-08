@@ -86,6 +86,10 @@ or drive the same app: merge them or make one depend on the other.
   this command silently did nothing, what in its output would show it? The check must fail
   before the work: `gsdf red` runs it first, and one that already passes is your bug.
 - `## Try it`: what the user does after GSDF has rebuilt and installed it. Never a build step.
+- Settings and tooling go through gsdf: a verify step or the rebuild command is changed with
+  `gsdf cfg verify.<step> "<command>"` / `gsdf cfg rebuild "<command>"`, never by editing
+  config.json; GSDF and its plugin kit are refreshed with `gsdf update`. A plan never runs GSDF's
+  installer: run in a project, it installs GSDF into that project.
 
 **4. Self-check, then fix in place:** `gsdf lint N` and `gsdf conflicts N` pass; every REQ id
 from the briefing is in some plan's `requirements:`; nothing unexplained is a magic number.

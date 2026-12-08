@@ -8,7 +8,7 @@ Three owners hold every rule that used to be guessed in several places:
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
 VERSION = "2.2.0"
 import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
 from pathlib import Path
 
@@ -23,7 +23,17 @@ def read(p):
     try: return Path(p).read_text(encoding="utf-8", errors="replace")
     except OSError: return ""
 def write(p, t):
-    p = Path(p); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(t, encoding="utf-8")
+    """Atomic: written beside, then renamed over. Readers take no lock (a 25-minute verify must
+    not stall `gsdf state`), so they must never see a half-written file."""
+    p = Path(p); p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".%s." % p.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as h: h.write(t)
+        os.replace(tmp, p)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
 def slug(s): return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s.lower())).strip("-") or "phase"
 def now(): return datetime.now().strftime("%Y-%m-%dT%H:%M")
 def cap(t, n): return "\n".join(t.splitlines()[:n])
@@ -76,14 +86,16 @@ def planning():
 def need():
     return planning() or die("no .planning/ here — start one with /gsdf:new-project")
 
+def lock_path(pl):
+    return str(Path(tempfile.gettempdir()) / ("gsdf-%s.lock" % hashlib.sha1(str(Path(pl).resolve()).encode()).hexdigest()[:16]))
+
 @contextmanager
 def locked(pl):
     """Serialise read-modify-write on .planning/: agents fire parallel Bash calls.
     A gsdf started BY the lock holder (a plan check, verify step or rebuild that calls gsdf)
     runs while its parent waits for it, so it already has the lock: it inherits it through
     GSDF_LOCK_HELD instead of waiting on its own parent forever (that deadlocked `gsdf red`)."""
-    k = hashlib.sha1(str(Path(pl).resolve()).encode()).hexdigest()[:16]
-    path = str(Path(tempfile.gettempdir()) / ("gsdf-%s.lock" % k))
+    path = lock_path(pl)
     held = os.environ.get("GSDF_LOCK_HELD", "")
     if path in held.split(os.pathsep):
         yield; return
@@ -749,16 +761,21 @@ def cmd_phase_retire(pl, arg, reason):
     if not reason.strip(): raise GsdfError("say why: gsdf phase retire %s \"<reason>\"" % q)
     dirs, _ = phase_dirs(pl)
     d = dirs.get(q)
-    if not d: raise GsdfError("phase %s has no directory — nothing to retire" % q)
     p = next((x for x in phases(pl) if x.id == q), None)
+    if not d and not p: raise GsdfError("phase %s has no directory and no ROADMAP heading — nothing to retire" % q)
     if p and phase_state(pl, p) == "complete": raise GsdfError("phase %s is approved — its history stays" % q)
-    dest = pl / "phases" / ".retired" / ("%s-%s" % (d.name, datetime.now().strftime("%Y%m%d-%H%M%S")))
+    # A phase never planned has no dir, but its retirement and reason are recorded the same way,
+    # so they never live only in roadmap prose. Its heading is then removed from ROADMAP.md.
+    name = d.name if d else "%s-%s" % (q, p.slug)
+    dest = pl / "phases" / ".retired" / ("%s-%s" % (name, datetime.now().strftime("%Y%m%d-%H%M%S")))
     dest.parent.mkdir(parents=True, exist_ok=True)
-    os.rename(d, dest)
+    if d: os.rename(d, dest)
+    else: dest.mkdir()
     write(dest / "RETIRED.md", "---\nphase: %s\nretired: %s\n---\n# Retired\n\n%s\n" % (q, now(), reason))
     ms = mstate(pl)
     if ms.get("active") == q.canon: set_active(pl, None, "idle")
-    print("phase %s dir retired → phases/.retired/%s" % (q, dest.name))
+    print("phase %s %sretired → phases/.retired/%s%s" % (q, "dir " if d else "", dest.name,
+          "" if d else "\nnow remove its `## Phase %s:` heading from ROADMAP.md" % q))
 
 def cmd_phase_skip(pl, p, reason):
     make_dir(pl, p)
@@ -800,6 +817,41 @@ def protect_drift(pl):
         if want.get(rel) != h: out.append(rel)
     return out
 
+SETUP_WORD = re.compile(r"^(cd|pushd|popd|export|source|set|unset|ulimit|umask|alias)\b|^\.\s|^[A-Za-z_]\w*=")
+def and_chain(cmd):
+    """A command's top-level `&&` parts, or [cmd] when it is anything else (`||`, `;`, a pipe,
+    a newline or `&` at the top level), since only a pure && chain can skip a part safely."""
+    parts, cur, q, depth, i = [], "", None, 0, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if q:
+            cur += c
+            if c == "\\" and q == '"' and i + 1 < len(cmd): cur += cmd[i + 1]; i += 1
+            elif c == q: q = None
+        elif c in "'\"": q = c; cur += c
+        elif c == "\\" and i + 1 < len(cmd): cur += c + cmd[i + 1]; i += 1
+        elif c in "({": depth += 1; cur += c
+        elif c in ")}": depth -= 1; cur += c
+        elif depth == 0 and cmd.startswith("&&", i): parts.append(cur.strip()); cur = ""; i += 1
+        elif depth == 0 and (c in ";|\n" or c == "&"): return [cmd.strip()]
+        else: cur += c
+        i += 1
+    parts.append(cur.strip())
+    return parts if all(parts) else [cmd.strip()]
+
+def reuse_passed(cmd, passed):
+    """`cmd` with every part that already passed in this verify run replaced by `:`. The tree
+    does not change during a verify, so a build or a suite that passed once passes again;
+    plans repeat the project's build+test in their checks, which ran the suite once per plan.
+    Setup parts (cd, export, VAR=…) always run: later parts depend on them."""
+    parts = and_chain(cmd)
+    if len(parts) == 1: return (":", [cmd.strip()]) if cmd.strip() in passed else (cmd, [])
+    out, reused = [], []
+    for x in parts:
+        if x in passed and not SETUP_WORD.match(x): out.append(":"); reused.append(x)
+        else: out.append(x)
+    return " && ".join(out), reused
+
 def cmd_verify(pl, p, plans=False):
     cfg = config(pl); root = pl.parent
     v = cfg.get("verify") or {}
@@ -808,6 +860,7 @@ def cmd_verify(pl, p, plans=False):
     if not v and not plans:
         print("NONE CONFIGURED — config.json has no `verify` steps. Nothing can be proven about phase %s." % p.id); return 2
     fails = pending = 0
+    passed = set()                       # commands (and && parts) that passed in this run
     for k, s in v.items():
         if isinstance(s, dict) and "skip" in s: print("SKIP %s: %s" % (k, s["skip"])); continue
         if isinstance(s, dict) and "agent" in s:
@@ -820,7 +873,7 @@ def cmd_verify(pl, p, plans=False):
         if not isinstance(cmd, str) or not cmd.strip():
             fails += 1; print("FAIL %s: not a command (%r) — use a string, {\"run\":…}, {\"agent\":…} or {\"skip\":…}" % (k, s)); continue
         code, out, secs = run_quiet(cmd, root, pl / "logs" / ("verify-%s.log" % k), to)
-        if code == 0: print("PASS %s (%ds)" % (k, secs))
+        if code == 0: passed.update([cmd.strip()] + and_chain(cmd)); print("PASS %s (%ds)" % (k, secs))
         else: fails += 1; print("FAIL %s (exit %d, %ds) — full log: .planning/logs/verify-%s.log\n%s" % (k, code, secs, k, fail_excerpt(out)))
     if plans:
         for x in plans_of(p):
@@ -828,8 +881,11 @@ def cmd_verify(pl, p, plans=False):
             for k in x.tasks:
                 for i, (kind, cmd) in enumerate(k.verifies):
                     if kind != "shell": print("AGENT plan %s: %s — performed by the executor, see its summary" % (x.id, cmd[:80])); continue
-                    code, out, secs = run_quiet(cmd, root, pl / "logs" / ("verify-%s-%s-%d.log" % (p.id, x.id, i)), to)
-                    if code == 0: print("PASS plan %s: %s" % (x.id, cmd[:80]))
+                    run, reused = reuse_passed(cmd, passed)
+                    code, out, secs = run_quiet(run, root, pl / "logs" / ("verify-%s-%s-%d.log" % (p.id, x.id, i)), to)
+                    if code == 0:
+                        passed.update([cmd.strip()] + and_chain(cmd))
+                        print("PASS plan %s: %s%s" % (x.id, cmd[:80], " (passed earlier in this run: %s)" % "; ".join(r[:40] for r in reused) if reused else ""))
                     else: fails += 1; print("FAIL plan %s (exit %d): %s\n%s" % (x.id, code, cmd[:80], fail_excerpt(out, 15)))
     drift = protect_drift(pl) if cfg.get("protected") else []
     for d in drift: fails += 1; print("FAIL protected file changed: %s — only the user may accept this (gsdf protect accept \"<their reason>\")" % d)
@@ -868,19 +924,35 @@ def cmd_red(pl, ref):
             rec.append({"task": k.name, "cmd": cmd, "exit": code})
             if code == 0: weak += 1; print("PASSES BEFORE THE WORK: %r — %s\n    this check cannot prove the task; make it test the new behaviour" % (k.name, cmd[:100]))
             else: print("red %r (exit %d) — good, it fails before the work" % (k.name, code))
-    f = p.f("RED.json"); allr = json.loads(read(f) or "{}"); allr[x.id] = {"at": now(), "checks": rec}
-    write(f, json.dumps(allr, indent=2) + "\n")
+    with locked(pl):
+        f = p.f("RED.json"); allr = json.loads(read(f) or "{}"); allr[x.id] = {"at": now(), "checks": rec}
+        write(f, json.dumps(allr, indent=2) + "\n")
     if weak: sys.exit(1)
 
+def quick_log(pl, name): return pl / "quick" / name / "ITERATIONS.md"
 def fix_entries(pl):
     out = []
-    for p in phases(pl):
-        for l in iter_lines(p):
+    srcs = [(p.id, iter_lines(p)) for p in phases(pl)]
+    for d in sorted((pl / "quick").glob("*/ITERATIONS.md")) if (pl / "quick").is_dir() else []:
+        srcs.append(("quick " + d.parent.name, [l for l in read(d).splitlines() if l.startswith("- ")]))
+    for pid, lines in srcs:
+        for l in lines:
             m = re.search(r"FIX: .*\[([^\]]*)\]\s*$", l)
-            if m: out.append((p.id, l, {f.strip() for f in m.group(1).split(",") if f.strip()}))
+            if m: out.append((pid, l, {f.strip() for f in m.group(1).split(",") if f.strip()}))
     return out
 
-def cmd_fix_start(pl, p, symptom, check, files, reviewed):
+def fix_home(pl, arg):
+    """Where a fix is logged: the phase named, the open phase, or (with none open, e.g. a
+    finished milestone) the quick task in progress. (phase-or-None, quick-name-or-None)."""
+    if arg: return find(pl, arg), None
+    v, p, _ = route(pl)
+    if p: return p, None
+    q = mstate(pl).get("quick")
+    if q and (pl / "quick" / q).is_dir(): return None, q
+    raise GsdfError("no open phase (%s) — a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % v)
+
+def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
+    p, quick = fix_home(pl, arg)
     ms = mstate(pl)
     if ms.get("fix"): raise GsdfError("a fix is already open (%s) — finish it with `gsdf fix done` first" % ms["fix"]["symptom"])
     files = {f.strip() for f in (files or "").split(",") if f.strip()}
@@ -901,8 +973,10 @@ def cmd_fix_start(pl, p, symptom, check, files, reviewed):
             raise GsdfError("the check PASSES now, so it does not reproduce the bug. Write a check that fails "
                             "because of the bug, then start the fix.")
         print("reproduced (check exits %d)" % code)
-    ms["fix"] = {"phase": p.id.canon, "symptom": symptom, "check": check, "files": sorted(files), "reviewed": reviewed or "", "at": now()}
-    save_mstate(pl, ms)
+    ms = mstate(pl)
+    if ms.get("fix"): raise GsdfError("a fix was opened meanwhile (%s)" % ms["fix"]["symptom"])
+    ms["fix"] = {"phase": p.id.canon if p else "", "quick": quick or "", "symptom": symptom, "check": check, "files": sorted(files), "reviewed": reviewed or "", "at": now()}
+    with locked(pl): save_mstate(pl, ms)
     print("fix open. Find the ROOT cause before editing: why did this happen, and where else could the same cause live?")
 
 def cmd_fix_done(pl, cause, family, more_files):
@@ -913,11 +987,17 @@ def cmd_fix_done(pl, cause, family, more_files):
         code, out, _ = run_quiet(fx["check"], pl.parent, pl / "logs" / "fix-done.log", setting(pl, "verify_timeout"))
         if code: raise GsdfError("the check still fails (exit %d) — the fix is not done:\n%s" % (code, fail_excerpt(out, 12)))
     files = sorted(set(fx["files"]) | {f.strip() for f in (more_files or "").split(",") if f.strip()})
-    p = find(pl, fx["phase"])
-    iter_log(p, "FIX: %s | cause: %s | family: %s | check: %s%s [%s]" % (
-        fx["symptom"], cause, family, fx["check"], (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files)))
-    ms.pop("fix"); save_mstate(pl, ms)
-    print("fix logged in %s-ITERATIONS.md" % p.id)
+    line = "FIX: %s | cause: %s | family: %s | check: %s%s [%s]" % (
+        fx["symptom"], cause, family, fx["check"], (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
+    with locked(pl):
+        if fx.get("quick"):
+            f = quick_log(pl, fx["quick"])
+            write(f, (read(f) or "# Iterations — quick %s\n\n" % fx["quick"]).rstrip("\n") + "\n- %s — %s\n" % (datetime.now().strftime("%H:%M"), line))
+            where = "quick/%s/ITERATIONS.md" % fx["quick"]
+        else:
+            p = find(pl, fx["phase"]); iter_log(p, line); where = "%s-ITERATIONS.md" % p.id
+        ms = mstate(pl); ms.pop("fix", None); save_mstate(pl, ms)
+    print("fix logged in %s" % where)
 
 def cmd_protect(pl, a):
     files = as_list(config(pl).get("protected"))
@@ -925,7 +1005,9 @@ def cmd_protect(pl, a):
     root = pl.parent
     def hashes(): return {r: hashlib.sha256((root / r).read_bytes()).hexdigest() if (root / r).is_file() else "missing" for r in files}
     if a.action == "status":
-        d = protect_drift(pl); print("\n".join("changed: " + x for x in d) or "protected files unchanged"); return
+        d = protect_drift(pl); print("\n".join("changed: " + x for x in d) or "protected files unchanged")
+        if d: sys.exit(1)
+        return
     if a.action == "accept" and not (a.reason and len(a.reason.split()) >= 3):
         raise GsdfError('accept needs the USER\'s reason: gsdf protect accept "<why the user agreed>"')
     write(pl / "protected.lock", json.dumps(hashes(), indent=2) + "\n")
@@ -945,6 +1027,15 @@ def state_append(pl, head, line):
         t = t[:at].rstrip("\n") + "\n" + line + "\n\n" + t[at:]
     else: t = t.rstrip("\n") + "\n\n## %s\n\n%s\n" % (head, line)
     write(f, re.sub(r"\n{3,}", "\n\n", t))
+
+LIST_WORDS = ("list", "show", "ls")
+def free_text(cmd, words):
+    """note/defer/bug take free text, so `gsdf note list` once recorded a decision 'list'.
+    One word is never a decision, a deferral or a bug report."""
+    if len(words) == 1:
+        if cmd == "bug": raise GsdfError("say what you ran, what you expected and what happened; open reports: gsdf bugs")
+        raise GsdfError("one word is not a %s — write the whole sentence (gsdf %s list shows them)" % ("decision" if cmd == "note" else "deferral", cmd))
+    return " ".join(words)
 
 def cmd_state(pl):
     v, p, why = route(pl)
@@ -966,15 +1057,61 @@ def cmd_rebuild(pl):
         print(fail_excerpt(out, 15)); print("rebuild FAILED (exit %d, %ds) — full log: .planning/logs/rebuild.log" % (code, secs)); return 1
     print("rebuilt and installed (%ds)" % secs); return 0
 
+def presets_dir():
+    k = kit_dir(); return k / "presets" if k else None
+def preset_names():
+    d = presets_dir(); return sorted(x.name for x in d.iterdir() if x.is_dir()) if d and d.is_dir() else ["generic"]
+
+def cfg_verify(pl, key, value):
+    """`gsdf cfg verify` lists the steps; `verify.<step>` shows one; with a value it sets it:
+    a shell command, `agent: <what to check>`, `skip: <why>`, or `remove`."""
+    steps = config(pl).get("verify") or {}
+    if key == "verify":
+        if value: raise GsdfError("name the step: gsdf cfg verify.<step> \"<command>\"")
+        for k, s in steps.items(): print("%-16s %s" % (k, step_text(s)))
+        return print("(no verify steps)") if not steps else None
+    name = key.split(".", 1)[1]
+    if not re.match(r"^[A-Za-z][\w-]*$", name): raise GsdfError("a verify step name is letters, digits, _ and - (got %r)" % name)
+    if not value:
+        if name not in steps: raise GsdfError("no verify step %r (have: %s)" % (name, ", ".join(steps) or "none"))
+        return print(step_text(steps[name]))
+    r = " ".join(value).strip()
+    cfg = config(pl, strict=True); v = cfg.setdefault("verify", {})
+    if r == "remove": v.pop(name, None); save_config(pl, cfg); return print("verify.%s removed" % name)
+    m = re.match(r"^(agent|skip):\s*(.+)$", r, re.S)
+    v[name] = {m.group(1): m.group(2).strip()} if m else r
+    save_config(pl, cfg); print("verify.%s = %s" % (name, step_text(v[name])))
+
+def cfg_preset(pl, value):
+    """The project's type. Setting it adds the preset's defaults that are not set yet and never
+    overwrites a value the project already has."""
+    if not value: return print(config(pl).get("preset") or "generic")
+    r = " ".join(value).strip(); have = preset_names()
+    if r not in have: raise GsdfError("preset is one of %s" % ", ".join(have))
+    cfg = config(pl, strict=True); cfg["preset"] = r; added = []
+    pc = presets_dir() / r / "config.json" if presets_dir() else None
+    for k, val in (json.loads(read(pc)) if pc and pc.exists() else {}).items():
+        if k == "verify":
+            cur = cfg.setdefault("verify", {})
+            for sk, sv in (val or {}).items():
+                if sk not in cur: cur[sk] = sv; added.append("verify." + sk)
+        elif k not in cfg: cfg[k] = val; added.append(k)
+    save_config(pl, cfg)
+    print("preset = %s%s" % (r, " (added %s)" % ", ".join(added) if added else ""))
+
 def cmd_cfg(pl, a):
+    if a.key == "verify" or (a.key or "").startswith("verify."): return cfg_verify(pl, a.key, a.value)
+    if a.key == "preset": return cfg_preset(pl, a.value)
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
             sh = ("set" if v else "(none)") if k == "rebuild" else ("on" if v is True else "off" if v is False else str(v))
             print("%-20s %-8s %s" % (k, sh, h))
+        print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
+        print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
         return print("\nchange one: gsdf cfg <setting> <value>")
     k = a.key
-    if k not in SET: raise GsdfError("unknown setting %s (one of: %s)" % (k, ", ".join(SET)))
+    if k not in SET: raise GsdfError("unknown setting %s (one of: %s, preset, verify.<step>)" % (k, ", ".join(SET)))
     t = SET[k][0]
     if not a.value: return print(setting(pl, k))        # nargs="*" gives [] when absent, never None
     r = " ".join(a.value).strip()
@@ -1798,6 +1935,7 @@ def cmd_kit(a):
             elif sk.exists(): shutil.rmtree(sk)
         sk = root / ".claude" / "skills" / KIT_SKILL
         sk.parent.mkdir(parents=True, exist_ok=True); sk.symlink_to(k / "framework" / "skills" / KIT_SKILL)
+        lk = locked(pl); lk.__enter__()
         cfg = config(pl, strict=True)
         cfg["kit"] = {"sdk_version": info["version"], "gsdf": VERSION, "sdk": "gsdf kit path"}
         ci = core_info()
@@ -1807,7 +1945,7 @@ def cmd_kit(a):
         for key in ("clap_validator", "pluginval", "auval"):
             if isinstance(v.get(key), dict) and "skip" in v[key]: v.pop(key)
         v.setdefault("validate", "gsdf kit validate")
-        save_config(pl, cfg)
+        save_config(pl, cfg); lk.__exit__(None, None, None)
         if cfg.get("core"): print("core %s at %s recorded" % (cfg["core"]["name"], cfg["core"]["commit"][:12] or "(uncommitted)"))
         print("linked: .mcp.json → %s MCP, .claude/skills/%s → kit skill, GSDF SDK %s recorded.\n"
               "CMake: set GSDF_SDK_SOURCE to the output of `gsdf kit path`." % (kit_mcp_name(k), KIT_SKILL, info["version"]))
@@ -2042,6 +2180,12 @@ def cmd_core(a):
 # Hooks — the four GSDF keeps (S2). One Python process each; they never fail loudly.
 # =====================================================================================
 SECRET_OK_SUFFIX = ("example", "sample", "template", "dist")
+def always_secret(path):
+    """Names that are a secrets file wherever they appear. The rest (`*.key`, `*.pem`, …) are
+    blocked in a command only when such a file exists: `ducker.key` in a C++ string is a word."""
+    n = Path(str(path).strip("\"'")).name.lower()
+    return n in (".env", ".secrets", "id_rsa", "id_ed25519", "id_ecdsa", ".netrc", "credentials.json") or \
+        (n.startswith(".env.") and n.split(".")[-1] not in SECRET_OK_SUFFIX)
 def is_secret(path):
     n = Path(str(path).strip("\"'")).name.lower()
     if n in (".env", ".secrets", "id_rsa", "id_ed25519", "id_ecdsa", ".netrc", "credentials.json"): return True
@@ -2055,14 +2199,17 @@ def hook_secret(d):
         return "reading %s is blocked: it holds secrets. Ask the user for the specific value you need." % (ti.get("file_path") or ti.get("path"))
     if tool == "Bash":
         import shlex
-        cmd = ti.get("command", "")
+        cmd = shell_top(ti.get("command", ""))          # heredoc bodies are data, not reads
+        cwd = Path(d.get("cwd") or os.getcwd())
         for part in re.split(r"[|;&]+|\$\(|`", cmd):
             try: toks = shlex.split(part, posix=True)
             except ValueError: toks = part.split()
             toks = [t for t in toks if t not in ("sudo", "env", "command", "nice", "nohup", "time")]
             if not toks or toks[0] in NON_READING: continue
             for t in toks[1:]:
-                if is_secret(t.split("=", 1)[-1]): return "`%s` would read %s, which holds secrets. Ask the user instead." % (toks[0], t)
+                v = t.split("=", 1)[-1]
+                if is_secret(v) and (always_secret(v) or (cwd / os.path.expanduser(v)).is_file()):
+                    return "`%s` would read %s, which holds secrets. Ask the user instead." % (toks[0], t)
     return None
 
 def hook_context(d):
@@ -2214,7 +2361,7 @@ def build_parser():
     iss.add_parser("count").add_argument("phase", nargs="?")
     q = add("quick", "list quick tasks, or start one: gsdf quick <words…>"); q.add_argument("slug", nargs="*", default=None)
     add("rebuild", "rebuild and install the product; quiet unless it fails")
-    c = add("cfg", "how GSDF behaves here; with a value, writes config.json"); c.add_argument("key", nargs="?"); c.add_argument("value", nargs="*", default=None)
+    c = add("cfg", "how GSDF behaves here; with a value, writes config.json"); c.add_argument("key", nargs="?"); c.add_argument("value", nargs=argparse.REMAINDER)   # a command's own --flags are part of the value
     add("rules", "the rules every change must follow (universal + this project's preset)")
     i = add("init", "scaffold .planning/ here"); i.add_argument("name"); i.add_argument("--preset", default="generic")
     add("migrate", "convert a 1.x / GSD project to the 2.0 format (dry run unless --apply)").add_argument("--apply", action="store_true")
@@ -2263,7 +2410,7 @@ def main(argv):
             except SystemExit: raise
             except Exception: sys.exit(0)
         sys.exit(cmd_update(a.check, a.force, a.main))
-    if c == "bug": bug_record("report", " ".join(a.text), cls=a.cls); return print("recorded (%s). %s" % (a.cls, BUGLOG))
+    if c == "bug": bug_record("report", free_text("bug", a.text), cls=a.cls); return print("recorded (%s). %s" % (a.cls, BUGLOG))
     if c == "bugs": return cmd_bugs(a)
     if c == "init": return cmd_init(a.name, a.preset)
     if c == "commit-check": sys.exit(cmd_commit_check(a))
@@ -2272,10 +2419,18 @@ def main(argv):
     if c == "rules": return cmd_rules(pl)
     pl = pl or need()
     if c == "migrate": sys.exit(cmd_migrate(pl, a.apply))
-    with locked(pl):
+    if c in ("note", "defer") and len(a.text) == 1 and a.text[0].lower() in LIST_WORDS:
+        return print(section(read(pl / "STATE.md"), "Decisions" if c == "note" else "Deferred") or "(none)")
+    # Writers serialise on the lock. Readers never wait (files are written atomically), and the
+    # long runners (verify, red, rebuild, fix's checks) hold it only around their own writes,
+    # so a 25-minute verify no longer stalls `gsdf state` or `gsdf context`.
+    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix") \
+        or (c == "plans" and not a.supersede) or (c == "phase" and a.sub == "list") or (c == "iter" and a.sub in ("list", "count")) \
+        or (c == "cfg" and not a.value) or (c == "quick" and not a.slug)
+    with (nullcontext() if reader else locked(pl)):
         if c == "state": return cmd_state(pl)
-        if c == "note": return state_append(pl, "Decisions", "- %s — %s" % (date.today().isoformat(), " ".join(a.text)))
-        if c == "defer": return state_append(pl, "Deferred", "- %s — %s" % (date.today().isoformat(), " ".join(a.text)))
+        if c == "note": return state_append(pl, "Decisions", "- %s — %s" % (date.today().isoformat(), free_text("note", a.text)))
+        if c == "defer": return state_append(pl, "Deferred", "- %s — %s" % (date.today().isoformat(), free_text("defer", a.text)))
         if c == "check": return cmd_check(pl)
         if c == "rebuild": sys.exit(cmd_rebuild(pl))
         if c == "cfg": return cmd_cfg(pl, a)
@@ -2291,7 +2446,7 @@ def main(argv):
             if a.sub == "advance": return cmd_phase_advance(pl, p)
             if a.sub == "skip": return cmd_phase_skip(pl, p, " ".join(a.reason))
         if c == "fix":
-            if a.sub == "start": return cmd_fix_start(pl, find(pl, a.phase), " ".join(a.symptom), a.check, a.files, a.reviewed)
+            if a.sub == "start": return cmd_fix_start(pl, a.phase, " ".join(a.symptom), a.check, a.files, a.reviewed)
             return cmd_fix_done(pl, a.cause, a.family, a.files)
         if c == "iter":
             p = find(pl, a.phase)

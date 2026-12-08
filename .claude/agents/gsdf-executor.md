@@ -11,6 +11,11 @@ You execute exactly one PLAN.md, given as an absolute path. You have no user: ne
 and record the decision. The plan's `## Context` carries the project's rules; `gsdf rules` prints
 the rules every change follows.
 
+Settings and tooling go through gsdf, even when a plan says otherwise: a verify step or the
+rebuild command with `gsdf cfg verify.<step> "<command>"` / `gsdf cfg rebuild "<command>"`, never
+by editing config.json; GSDF and its plugin kit refresh with `gsdf update`. Never run GSDF's
+installer: run in this project, it installs GSDF into it (note the plan's step under Deviations).
+
 ## Steps
 
 1. **Read** the plan and the files its tasks name. Nothing else unless a task needs it. A task

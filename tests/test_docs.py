@@ -151,6 +151,35 @@ class Hygiene(unittest.TestCase):
         dups = finder_duplicates([f for f in files if f])
         self.assertEqual(dups, [], "%d Finder/iCloud duplicate files are tracked, e.g. %s" % (len(dups), dups[:5]))
 
+    def test_install_needs_a_named_target(self):
+        """`bash ../GSDF/install.sh` run from another project once wrote GSDF's files into it. A
+        project install names its folder; with no argument nothing is written."""
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            home, proj = Path(t) / "home", Path(t) / "proj"
+            home.mkdir(); proj.mkdir()
+            r = subprocess.run(["bash", str(ROOT / "install.sh")], cwd=proj, env=dict(os.environ, HOME=str(home)), capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("--global", r.stdout + r.stderr)
+            self.assertEqual(list(proj.iterdir()) + list(home.iterdir()), [], "install with no target wrote files")
+
+    def test_docs_never_send_agents_into_config_json_or_install_sh(self):
+        """Hand edits of config.json lost keys; an agent told to run install.sh installed GSDF into
+        a project. Commands, agents and skills use `gsdf cfg` and `gsdf update`."""
+        import re
+        docs = list((ROOT / ".claude").rglob("*.md")) + list((ROOT / "plugin-kit" / "framework" / "skills").rglob("*.md"))
+        bad = []
+        for f in docs:                       # paragraphs, joined: an instruction wraps across lines
+            paras = re.split(r"\n\s*\n", f.read_text())
+            for n, line in enumerate((" ".join(p.split()) for p in paras), 1):
+                if re.search(r"\b(fill|edit|write|set|add)\b[^.\n]{0,40}`?config\.json`?", line, re.I) and "never" not in line.lower():
+                    bad.append("%s ¶%d config.json: %s" % (f.relative_to(ROOT), n, line.strip()[:140]))
+                if "install.sh" in line and "never" not in line.lower() and "--global" not in line:
+                    bad.append("%s ¶%d install.sh: %s" % (f.relative_to(ROOT), n, line.strip()[:140]))
+        self.assertEqual(bad, [])
+        for a in ("gsdf-planner.md", "gsdf-executor.md"):
+            self.assertIn("gsdf update", (ROOT / ".claude" / "agents" / a).read_text(), "%s says how GSDF and its kit are refreshed" % a)
+
     def test_install_replaces_what_it_owns(self):
         """A file GSDF stopped shipping must not survive a reinstall in the folders GSDF owns."""
         import os, subprocess, tempfile

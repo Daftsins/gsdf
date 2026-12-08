@@ -475,6 +475,139 @@ class Gates(unittest.TestCase):
             self.assertTrue(g.commit_problems(bad, None), bad)
 
 
+class Commands(unittest.TestCase):
+    """The bug log of 2026-12-04..08: each test covers the bug's family, not the one report."""
+
+    def test_cfg_reaches_every_key_agents_need(self):
+        """Verify steps and the preset could only be changed by hand-editing config.json, which is
+        how keys got lost. Every one of them goes through `gsdf cfg` now."""
+        t = Tree(order=["01"])
+        try:
+            g.save_config(t.pl, {"preset": "generic", "verify": {"build": "make"}, "rebuild": "make install"})
+            self.assertEqual(t.cli("cfg", "verify.build")[1].strip(), "make")
+            self.assertEqual(t.cli("cfg", "verify.build", "cmake", "--build", "build")[0], 0)
+            self.assertEqual(t.cli("cfg", "verify.ear", "agent:", "listen", "to", "the", "tail")[0], 0)
+            self.assertEqual(t.cli("cfg", "verify.release", "skip:", "milestone", "only")[0], 0)
+            v = g.config(t.pl)["verify"]
+            self.assertEqual(v, {"build": "cmake --build build", "ear": {"agent": "listen to the tail"}, "release": {"skip": "milestone only"}})
+            self.assertEqual(t.cli("cfg", "verify.release", "remove")[0], 0)
+            self.assertNotIn("release", g.config(t.pl)["verify"])
+            code, out = t.cli("cfg", "verify"); self.assertEqual(code, 0); self.assertIn("build", out); self.assertIn("ear", out)
+            self.assertNotEqual(t.cli("cfg", "verify.nothing")[0], 0, "reading a missing step says so")
+            code, out = t.cli("cfg", "preset", "website"); self.assertEqual(code, 0, out)
+            c = g.config(t.pl)
+            self.assertEqual(c["preset"], "website"); self.assertEqual(c["rebuild"], "make install", "a preset never overwrites what is set")
+            self.assertEqual(t.cli("cfg", "preset")[1].strip(), "website")
+            code, out = t.cli("cfg", "preset", "nonsense"); self.assertNotEqual(code, 0); self.assertIn("website", out)
+            self.assertEqual(t.cli("cfg", "executor_model")[1].strip(), "sonnet")
+        finally: t.cleanup()
+
+    def test_status_commands_exit_nonzero_on_a_problem(self):
+        t = Tree(order=["01"])
+        try:
+            g.write(t.root / "th.json", "1")
+            g.save_config(t.pl, {"verify": {}, "protected": ["th.json"]})
+            t.cli("protect", "lock")
+            self.assertEqual(t.cli("protect", "status")[0], 0)
+            g.write(t.root / "th.json", "2")
+            code, out = t.cli("protect", "status"); self.assertEqual(code, 1, out); self.assertIn("changed: th.json", out)
+            (t.root / "th.json").unlink()
+            self.assertEqual(t.cli("protect", "status")[0], 1, "a deleted protected file is a change too")
+        finally: t.cleanup()
+
+    def test_retire_a_phase_that_was_never_planned(self):
+        t = Tree(order=["01", "07"])
+        try:
+            code, out = t.cli("phase", "retire", "07", "folded", "into", "phase", "01"); self.assertEqual(code, 0, out)
+            kept = list((t.pl / "phases" / ".retired").iterdir())
+            self.assertEqual(len(kept), 1); self.assertIn("folded into phase 01", (kept[0] / "RETIRED.md").read_text())
+            self.assertFalse(g.phase_dirs(t.pl)[0].get(g.PhaseId("07")), "retiring leaves no live dir behind")
+            self.assertNotEqual(t.cli("phase", "retire", "09", "x")[0], 0, "not in the roadmap and no dir: nothing to retire")
+        finally: t.cleanup()
+
+    def test_free_text_commands_do_not_swallow_subcommands(self):
+        t = Tree(order=["01"])
+        try:
+            t.cli("note", "DECISION:", "black", "ground", "everywhere"); t.cli("defer", "phone", "layout", "later")
+            before = (t.pl / "STATE.md").read_text()
+            for cmd in ("note", "defer"):
+                code, out = t.cli(cmd, "list"); self.assertEqual(code, 0, out)
+                self.assertIn("black ground" if cmd == "note" else "phone layout", out)
+                for word in ("show", "ls"): self.assertEqual(t.cli(cmd, word)[0], 0)
+                self.assertNotEqual(t.cli(cmd, "oops")[0], 0, "a one-word %s is never a decision" % cmd)
+            self.assertEqual((t.pl / "STATE.md").read_text(), before, "listing or refusing wrote STATE.md")
+            code, out = t.cli("bug", "list"); self.assertNotEqual(code, 0); self.assertIn("gsdf bugs", out)
+            self.assertFalse((t.root / "bugs.jsonl").exists())
+        finally: t.cleanup()
+
+    def test_long_commands_never_block_readers(self):
+        t = Tree(order=["01"])
+        try:
+            t.plan("01"); g.save_config(t.pl, {"verify": {"ok": "true"}, "rebuild": "true"})
+            holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'w'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(30)", g.lock_path(t.pl)],
+                                      stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), "held")
+                env = dict(os.environ, GSDF_BUGLOG=str(t.root / "bugs.jsonl"))
+                for args in (["state"], ["check"], ["plans", "01"], ["context", "01"], ["cfg", "rebuild"], ["cfg"], ["phase", "list"],
+                             ["iter", "list", "01"], ["quick"], ["waves", "01"], ["lint", "01"], ["tryit", "01"], ["note", "list"],
+                             ["verify", "01"], ["verify", "01", "--plans"], ["rebuild"]):
+                    try: subprocess.run([sys.executable, str(BIN), *args], cwd=t.root, capture_output=True, text=True, env=env, timeout=10)
+                    except subprocess.TimeoutExpired: self.fail("`gsdf %s` waited for another gsdf's lock" % " ".join(args))
+                with self.assertRaises(subprocess.TimeoutExpired, msg="writers must still wait for the lock"):
+                    subprocess.run([sys.executable, str(BIN), "note", "DECISION:", "x", "y"], cwd=t.root, capture_output=True, env=env, timeout=3)
+            finally: holder.kill(); holder.wait()
+        finally: t.cleanup()
+
+    def test_verify_plans_runs_a_shared_step_once(self):
+        t = Tree(order=["01"])
+        try:
+            g.write(t.root / "build.sh", "echo run >> runs.log\n")
+            g.write(t.root / "sub" / "x", "")
+            g.save_config(t.pl, {"verify": {"build": "bash build.sh"}})
+            checks = ["bash build.sh && test -f build.sh", "bash build.sh && cd sub && test -f x", "test -f build.sh && bash build.sh",
+                      "bash build.sh && test -f missing"]
+            for i, c in enumerate(checks, 1):
+                t.plan("01", "%02d" % i, body=PLAN.format(ph="01", pp="%02d" % i, deps="[]").replace("test -f src/01_%02d.txt" % i, c))
+            code, out = t.cli("verify", "01", "--plans")
+            self.assertEqual(code, 1, out); self.assertIn("FAIL plan 04", out)
+            self.assertEqual((t.root / "runs.log").read_text().count("run"), 1, "a step that passed in this run reran:\n" + out)
+            for i in (1, 2, 3): self.assertIn("PASS plan %02d" % i, out)
+        finally: t.cleanup()
+
+    def test_secret_guard_blocks_reads_not_words(self):
+        t = Path(tempfile.mkdtemp(prefix="gsdf-sec-"))
+        try:
+            (t / "server.key").write_text("k")
+            def hook(cmd): return g.hook_secret({"tool_name": "Bash", "cwd": str(t), "tool_input": {"command": cmd}})
+            self.assertTrue(hook("cat server.key"))
+            self.assertTrue(hook("cat ./server.key | base64"))
+            self.assertTrue(hook("cat .env | grep KEY"), "names that are always secret need no file on disk")
+            self.assertTrue(hook("cat ~/.ssh/id_rsa"))
+            for words in ("""python3 -c "print('ducker.key')" """, "grep -n ducker.key src/test.cpp", "ctest -R saturator.key",
+                          "cat > t.cpp <<'EOF'\nauto k = ducker.key;\nEOF",
+                          "python3 - <<'EOF'\nopen('t.py').write('assertIn(server.key)')\nEOF"):
+                self.assertFalse(hook(words), words)
+        finally: shutil.rmtree(t, ignore_errors=True)
+
+    def test_fix_gate_opens_for_a_quick_task_when_no_phase_is_open(self):
+        t = Tree(order=["01"])
+        try:
+            t.approve("01")
+            g.write(t.root / "bug", "1")
+            code, out = t.cli("fix", "start", "x", "--check", "test ! -f bug", "--files", "bin/x")
+            self.assertNotEqual(code, 0); self.assertIn("gsdf quick", out)
+            t.cli("quick", "fix", "the", "tool")
+            code, out = t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
+            (t.root / "bug").unlink()
+            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
+            self.assertEqual(code, 0, out)
+            log = next((t.pl / "quick").iterdir()) / "ITERATIONS.md"
+            self.assertIn("FIX: x broke", log.read_text())
+            self.assertEqual(len(g.fix_entries(t.pl)), 1, "quick-task fixes count toward the third-fix stop")
+        finally: t.cleanup()
+
+
 class Migrate(unittest.TestCase):
     def _mig(self, roadmap, dirs, state=""):
         t = Tree(order=[]); g.write(t.pl / "ROADMAP.md", roadmap)

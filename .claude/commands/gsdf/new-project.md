@@ -12,7 +12,8 @@ researched recommended answer, so "go with the recommendation" is always safe.
 **1. Where are we?** `gsdf next`:
 - `new-project` with no `.planning/`: a fresh start, go on.
 - `new-project` with `.planning/` but no phases: a milestone was just closed. Skip `gsdf init`,
-  keep PROJECT.md, and go to step 4 for the next milestone.
+  keep PROJECT.md, and go to step 4 for the next milestone; in step 5 set the type with
+  `gsdf cfg preset <type>` (it adds that preset's defaults and keeps what is set).
 - `migrate`: an old project. Show the `gsdf migrate` dry run, and on the user's OK run
   `gsdf migrate --apply`. Then stop: "Set up. `/gsdf:progress` shows where it stands."
 - anything else: "Already set up: `/gsdf:progress`." Stop. Never re-initialise.
@@ -73,10 +74,11 @@ then `gsdf kit link` (the kit's MCP server and skill for this project only, the 
 verify step; tell the user to restart Claude Code once so the MCP server loads). The preset
 already sets build, test, validate and rebuild (which installs into the plug-in folders).
 
-Fill PROJECT.md from the answers and the research (`## Existing codebase` from step 3). Fill
-`config.json` `verify` with the project's real build and test commands, as shell steps or
-`{"agent": "<what to check by eye or ear>"}` steps, and set the rebuild command with
-`gsdf cfg rebuild "<builds and installs>"`. Run `gsdf rules` and keep its rules in mind.
+Fill PROJECT.md from the answers and the research (`## Existing codebase` from step 3). Give
+`verify` the project's real build and test commands with `gsdf cfg verify.<step> "<command>"`
+(or `gsdf cfg verify.<step> "agent: <what to check by eye or ear>"`), and the rebuild command with
+`gsdf cfg rebuild "<builds and installs>"`; config.json itself is never edited by hand. Run
+`gsdf rules` and keep its rules in mind.
 
 **6. Spawn one `gsdf-planner`** in mode `roadmap`. Show the phases with goals and ask one
 question: accept (recommended) or change. On a change, re-spawn once with it. `gsdf check` must

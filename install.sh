@@ -21,6 +21,14 @@ fi
 
 GLOBAL=0
 [ "${1:-}" = "--global" ] && { GLOBAL=1; shift; }
+# A project install names its folder. Run bare from inside another project (an agent "refreshing
+# the kit" with `bash ../GSDF/install.sh`), it used to install GSDF into that project.
+if [ "$GLOBAL" = 0 ] && [ -z "${1:-}" ]; then
+  echo "usage: ./install.sh --global          install or refresh GSDF for every project (the kit too)"
+  echo "       ./install.sh <project folder>  install GSDF into that one project"
+  echo "Already installed? 'gsdf update' refreshes it. Nothing was changed."
+  exit 2
+fi
 TARGET="$(cd "${1:-.}" && pwd)"
 if [ "$GLOBAL" = 1 ]; then DEST="$HOME/.claude"; else DEST="$TARGET/.claude"; fi
 
