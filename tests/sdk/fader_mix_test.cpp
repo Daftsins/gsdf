@@ -1,7 +1,9 @@
 // FaderDryWetMix and equalPowerFaderDb (<gsdf/fader_mix.h>): the curve's points exactly, its ends held, a wet path
-// silent at 0 %, and the dry path delayed to line up with a 28-sample wet chain.
+// silent at 0 %, the dry path delayed to line up with a 28-sample wet chain, and a move of the mix one crossfade of
+// lined-up signals (no swell at its end).
 #include <gsdf/fader_mix.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -17,8 +19,9 @@ constexpr int kWetLatency = 28;
 
 // Runs `x` (stereo identical) through a mix at `mix` % with a pure `chainDelay`-sample delay as the wet chain and
 // the dry path compensated for `wetLatency`, in blocks of `block`; returns channel 0.
+// From sample `moveAt` on (at the first block starting there or after), the mix is `moveTo` %.
 std::vector<float> runMix(const std::vector<float>& x, float mix, int chainDelay, int wetLatency, size_t block,
-                          float wetScale = 1.0f) {
+                          float wetScale = 1.0f, size_t moveAt = (size_t) -1, float moveTo = 0.0f) {
   gsdf::ProcessSpec spec;
   spec.sampleRate = 48000.0;
   spec.maximumBlockSize = 64;
@@ -32,7 +35,7 @@ std::vector<float> runMix(const std::vector<float>& x, float mix, int chainDelay
     const size_t n = std::min(block, x.size() - pos);
     float* ch[2] = {l.data() + pos, r.data() + pos};
     gsdf::AudioBlock<float> io(ch, 2, n);
-    m.setMix(mix);
+    m.setMix(pos >= moveAt ? moveTo : mix);
     gsdf::AudioBlock<float>& wet = m.beginWet(io);
     chain.process(wet, chainDelay);
     if (wetScale != 1.0f) wet.multiplyBy(wetScale);
@@ -96,6 +99,22 @@ int main() {
       if (off[i] != 0.0f + d + d) offAligned = false;
     }
     CHECK(!offAligned);
+
+    // A move, 0 -> 100 % and back, on a wet chain that is the dry signal once lined up: both faders ramp in the
+    // same samples (their 10 ms, gsdf::Gain), one down as the other comes up, so every sample is x[n-28] times
+    // gains that sum to 1, within float rounding: each gain is accumulated `g += step` over the ramp's 480 samples,
+    // at most 2^-24 of a gain of 1 off per addition, two gains, times the 0.5 peak. A dry fade delayed after its
+    // fader reaches the output 28 samples late and both paths play near full for that long: up to 28 / 480 of
+    // the peak too much at 48 kHz.
+    const double kRounding = 2.0 * 480.0 * std::ldexp(1.0, -24) * 0.5;
+    for (const float from : {0.0f, 100.0f}) {
+      const std::vector<float> moved = runMix(x, from, kWetLatency, kWetLatency, block, 1.0f, 500, 100.0f - from);
+      double worst = 0.0;
+      for (size_t i = (size_t) kWetLatency; i < x.size(); ++i)
+        worst = std::max(worst, std::fabs((double) moved[i] - x[i - kWetLatency]));
+      if (!(worst <= kRounding)) std::printf("  move from %.0f %%, block %zu: %.3e off the lined-up input\n", from, block, worst);
+      CHECK(worst <= kRounding);
+    }
   }
 
   // The mix adds no latency of its own.

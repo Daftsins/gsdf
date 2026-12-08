@@ -39,11 +39,13 @@ const char* kTestChain =
     "  {\"from\": \"gain\", \"to\": \"duck\"}, {\"from\": \"in.sidechain\", \"to\": \"duck.key\"},\n"
     "  {\"from\": \"duck\", \"to\": \"out\"}\n"
     "]}\n";
-// The same with the gain moved to the front, at -12 dB: in -> gain, then the split, the mix and the ducker.
+// The same with the gain moved to the front, at -12 dB, and the mix all wet: in -> gain, then the split, the mix
+// and the ducker. All wet, its output is the oversampler's, whose linear-phase response reaches as far past its
+// 28-sample latency as before it: a chain swapped in to it is only whole once warmed for twice that.
 const char* kGainFirst =
     "{\"format\": 2, \"blocks\": [\n"
     "  {\"id\": \"gain\", \"block\": \"gain\", \"settings\": {\"gain\": -12}},\n"
-    "  {\"id\": \"mix\", \"block\": \"dry_wet\", \"settings\": {\"mix\": 0}},\n"
+    "  {\"id\": \"mix\", \"block\": \"dry_wet\", \"settings\": {\"mix\": 100}},\n"
     "  {\"id\": \"drive\", \"block\": \"tanh_saturator\", \"settings\": {\"drive\": 2}},\n"
     "  {\"id\": \"duck\", \"block\": \"ducker\", \"settings\": {\"amount\": 0, \"attack\": 5, \"release\": 120}}\n"
     "], \"wires\": [\n"
@@ -219,7 +221,7 @@ int main() {
       }
       std::unique_ptr<gsdf::BlockChain> cb = gsdf::BlockChain::build(to, list);
       cb->prepare(spec);
-      const int warm = cb->latencySamples();
+      const int warm = 2 * cb->latencySamples();  // LiveChain warms a new chain for twice its latency
       const std::vector<float> b = render(st, block, false, [&](gsdf::AudioBlock<float>& io,
                                                                 const gsdf::AudioBlock<float>* k, size_t) {
         cb->process(io, k, false);
@@ -248,7 +250,7 @@ int main() {
         if (j == at) latencyAfter = live.latencySamples();
         live.collect();
       });
-      CHECK(latencyBefore == (fromDry ? 0 : 28) && latencyAfter == warm);
+      CHECK(latencyBefore == (fromDry ? 0 : 28) && latencyAfter == cb->latencySamples());
       for (int ch = 0; ch < 2; ++ch) {
         const float* ya = a.data() + ch * len;
         const float* yb = b.data() + ch * len;
