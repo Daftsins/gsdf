@@ -1154,12 +1154,18 @@ def fix_entries(pl):
 def fix_home(pl, arg):
     """Where a fix is logged: the phase named, the open phase, or (with none open, e.g. a
     finished milestone) the quick task in progress. (phase-or-None, quick-name-or-None)."""
-    if arg: return find(pl, arg), None
-    v, p, _ = route(pl)
-    if p: return p, None
+    if arg:
+        p = find(pl, arg)
+        if not p.dir: raise GsdfError("phase %s has no folder yet (not planned): a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % p.id)
+        return p, None
+    # A quick task is in progress from `gsdf quick` until its SUMMARY.md is written (quick.md step 3). It is where
+    # the work is happening, so it wins over the open phase; preferring the phase tied a quick-task fix to an
+    # unplanned phase with no folder, and `fix done` crashed writing its log (2026-12-10).
     q = mstate(pl).get("quick")
-    if q and (pl / "quick" / q).is_dir(): return None, q
-    raise GsdfError("no open phase (%s) — a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % v)
+    if q and (pl / "quick" / q).is_dir() and not (pl / "quick" / q / "SUMMARY.md").exists(): return None, q
+    v, p, _ = route(pl)
+    if p and p.dir: return p, None
+    raise GsdfError("no open phase with a folder (%s) — a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % v)
 
 def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
     p, quick = fix_home(pl, arg)
@@ -1199,6 +1205,11 @@ def cmd_fix_done(pl, cause, family, more_files):
     files = sorted(set(fx["files"]) | {f.strip() for f in (more_files or "").split(",") if f.strip()})
     line = "FIX: %s | cause: %s | family: %s | check: %s%s [%s]" % (
         fx["symptom"], cause, family, fx["check"], (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
+    if not fx.get("quick") and not (find(pl, fx["phase"]).dir if fx.get("phase") else None):
+        # Recorded against a phase that has no folder (fix_home before 2026-12-10 allowed it): log it where the work
+        # is now, by fix_home's own rules, rather than crash with the fix stuck open.
+        p_now, q_now = fix_home(pl, None)
+        fx = dict(fx, phase=p_now.id.canon if p_now else "", quick=q_now or "")
     with locked(pl):
         if fx.get("quick"):
             f = quick_log(pl, fx["quick"])

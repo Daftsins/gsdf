@@ -757,6 +757,29 @@ class Commands(unittest.TestCase):
             self.assertEqual(len(g.fix_entries(t.pl)), 1, "quick-task fixes count toward the third-fix stop")
         finally: t.cleanup()
 
+    def test_fix_gate_follows_the_quick_task_in_progress_not_the_unplanned_next_phase(self):
+        # 2026-12-10: a fix during a quick task, with the next phase open but not planned (no folder), was tied to
+        # that phase and `fix done` crashed in iter_log. A quick task is in progress until its SUMMARY.md exists.
+        t = Tree(order=["01", "02"])
+        try:
+            t.approve("01")
+            shutil.rmtree(t.pl / "phases" / g.find(t.pl, "02").dir.name, ignore_errors=True) if g.find(t.pl, "02").dir else None
+            t.cli("quick", "restore", "a", "part")
+            g.write(t.root / "bug", "1")
+            code, out = t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
+            (t.root / "bug").unlink()
+            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
+            self.assertEqual(code, 0, out)
+            q = next((t.pl / "quick").iterdir())
+            self.assertIn("FIX: x broke", (q / "ITERATIONS.md").read_text())
+            # Once the quick task has its summary it is over: a later fix outside it does not land there.
+            g.write(q / "SUMMARY.md", "done\n")
+            g.write(t.root / "bug", "1")
+            code, out = t.cli("fix", "start", "y", "broke", "--check", "test ! -f bug", "--files", "bin/y")
+            self.assertNotEqual(code, 0, "no quick task in progress and the open phase has no folder: refuse, don't crash later")
+            self.assertIn("gsdf quick", out)
+        finally: t.cleanup()
+
 
 class Migrate(unittest.TestCase):
     def _mig(self, roadmap, dirs, state=""):
