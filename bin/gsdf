@@ -1060,14 +1060,14 @@ def full_records(pl):
     return {k: r for k, r in json.loads(read(pl / "FULL-VERIFY.json") or "{}").items() if isinstance(r, dict) and r.get("commit") == head}
 
 def cmd_verify_full(pl):
-    """Every step (paths and the milestone flag ignored) and every plan check of every phase of the roadmap.
+    """Every verify step, paths and the milestone flag ignored: what must hold at any time. Plan checks are not
+    replayed: each proves its plan's work at the time it was approved, and later phases may change exactly what it
+    looked at (phase 01 checked the SDK was 3.0.0, phase 02 made it 3.1.0), so replaying them failed the milestone
+    on legitimate work (2026-12-10). A check meant to hold for good belongs in a verify step's suite.
     Returns (exit code, failed names, agent steps still to record); a pass is written to state.json."""
     v = config(pl).get("verify") or {}
     run = VerifyRun()
     verify_steps(pl, v, full_records(pl), None, True, run, "--full")
-    ms = mstate(pl)
-    for p in phases(pl):
-        if phase_state(pl, p, ms) != "skipped": verify_plan_checks(pl, p, run, True)
     code = verify_finish(pl, run, "--full")
     if code == 0:
         print("verify --full: all steps pass")
@@ -2635,7 +2635,7 @@ def build_parser():
     add("tryit", "what to try, from the phase's summaries", True)
     v = add("verify", "run every verify step; exit 0 pass, 1 fail, 2 none configured, 3 agent steps pending")
     v.add_argument("phase", nargs="?"); v.add_argument("--plans", action="store_true", help="also run every plan's shell checks")
-    v.add_argument("--full", action="store_true", help="the whole suite: every step whatever its paths, milestone-only ones too, and every plan check of the milestone")
+    v.add_argument("--full", action="store_true", help="the whole suite: every step whatever its paths, milestone-only ones too (plan checks are not replayed)")
     v = add("verify-record", "record an agent verify step's result"); v.add_argument("key"); v.add_argument("result", choices=["pass", "fail"]); v.add_argument("note", nargs="+"); v.add_argument("--phase"); v.add_argument("--full", action="store_true", help="record for gsdf verify --full")
     v = add("milestone", "close the finished milestone: runs gsdf verify --full, refuses on a failure, then archives the roadmap and phases")
     v.add_subparsers(dest="sub", metavar="<sub>", required=True).add_parser("close", help="close it").add_argument("name", nargs="+")

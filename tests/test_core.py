@@ -1461,7 +1461,7 @@ class ProductBundles(unittest.TestCase):
 
 
 class FullSuite(unittest.TestCase):
-    """REQ-55/57: `gsdf verify --full` runs every step and every plan check of the milestone and records when it
+    """REQ-55/57: `gsdf verify --full` runs every step (not old plan checks) and records when it
     passed; `gsdf milestone close` runs it first and archives only on a pass."""
     def repo(self, steps, track=True, ids=("01", "02")):
         t = Tree(order=list(ids))
@@ -1482,19 +1482,30 @@ class FullSuite(unittest.TestCase):
         try:
             code, out = t.cli("verify", "--full"); self.assertEqual(code, 0, out)
             for m in ("nomatch", "only", "plain"): self.assertTrue((t.root / ("ran_" + m)).exists(), m)
-            self.assertIn("PASS plan 01-01", out); self.assertIn("PASS plan 02-01", out); self.assertNotIn("SKIP", out)
+            self.assertNotIn("plan 01-01", out); self.assertNotIn("SKIP", out)
             self.assertNotEqual(t.cli("verify", "--full", "01")[0], 0); self.assertNotEqual(t.cli("verify", "--full", "--plans")[0], 0)
         finally: t.cleanup()
 
-    def test_full_fails_on_a_plan_check_and_the_protected_file(self):
+    def test_full_fails_on_a_step_and_the_protected_file(self):
         t = self.repo({"plain": "true"})
         try:
-            (t.root / "src" / "02_01.txt").unlink()
-            code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("FAIL plan 02-01", out)
+            g.save_config(t.pl, {"verify": {"plain": "false"}})
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("FAIL plain", out)
             self.assertIn("not passed yet", t.cli("state")[1], "a failing run records nothing")
-            g.write(t.root / "src" / "02_01.txt", "x\n"); g.write(t.root / "th.json", "1")
+            g.write(t.root / "th.json", "1")
             g.save_config(t.pl, {"verify": {"plain": "true"}, "protected": ["th.json"]}); t.cli("protect", "lock"); g.write(t.root / "th.json", "2")
             code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("protected file changed", out)
+        finally: t.cleanup()
+
+    def test_full_does_not_replay_old_plan_checks(self):
+        # 2026-12-10: --full re-ran every plan check of the milestone, but a plan's check proves that plan's work at
+        # the time it was approved (phase 01's checked SDK "3.0.0", phase 02 then made it 3.1.0), so the milestone
+        # suite failed on later phases' legitimate changes. The full suite is the verify steps: what must always hold.
+        t = self.repo({"plain": "true"})
+        try:
+            (t.root / "src" / "01_01.txt").unlink()          # a later phase changed what plan 01-01 checked
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 0, out)
+            self.assertNotIn("plan 01-01", out); self.assertIn("PASS plain", out)
         finally: t.cleanup()
 
     def agent_steps(self):
