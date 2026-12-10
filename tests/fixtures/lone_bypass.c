@@ -1,6 +1,5 @@
-/* A CLAP effect whose only parameter is a two-state host bypass, as a GSDF plugin with no controls of its
- * own (GSDF Bench) has. Built twice by test_core: as is, and with -DIGNORE_EVENTS, a bypass that takes no
- * value from flush or process, which `gsdf kit clap-probe` must catch. */
+/* A CLAP effect whose only parameter is its bypass, a two-state value. Built twice by test_core: as is, and with
+ * -DIGNORE_EVENTS, a bypass that takes no value from flush or process, which `gsdf kit clap-probe` must catch. */
 #include <clap/clap.h>
 #include <string.h>
 

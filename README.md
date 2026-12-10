@@ -73,10 +73,9 @@ gsdf kit tools        (re)download validators    gsdf kit install     copy the b
 ```
 
 **One plugin.cpp, tuned by ear.** A plugin is one `src/plugin.cpp` on the SDK, using its DSP.
-You tune it by ear in the **Bench**: audio plays through the plugin, you move a setting, hear it,
-save. The settings go into a tuning file the release build bakes in, so buyers get a plugin like
-any other, never a settings file. **A private core is optional**: a private repo for parts you keep
-from the public (your own DSP such as hardware modelling, Bench extras, your look, your licensing),
+Its sound settings are plain values in `plugin.cpp`, tuned by ear with Claude, so buyers get a
+plugin like any other, never a settings file. **A private core is optional**: a private repo for parts you keep
+from the public (your own DSP such as hardware modelling, your look, your licensing),
 called from `plugin.cpp` like any SDK part (`gsdf core`).
 
 `/gsdf:new-project` does all of this for you when you describe a plugin.

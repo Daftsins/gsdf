@@ -2011,9 +2011,9 @@ def cmd_kit_validate(pl, k, info):
 
 
 # clap-validator's param-set-events and param-set-no-cookies set every parameter to a random value from a
-# fixed seed and fail when none changed. A plugin whose ONLY parameter is two-state (the bypass of a GSDF effect
-# with no controls of its own, like GSDF Bench, or one on/off switch) is handed its own value: GSDF Bench failed both
-# on every run (2026-12-06) while clap-probe showed its bypass taking both values through flush and process. With the
+# fixed seed and fail when none changed. A plugin whose ONLY parameter is two-state (the bypass of an effect
+# with no controls of its own, or one on/off switch) is handed its own value: such a plugin failed both
+# on every run (measured 2026-12-06) while clap-probe showed its parameter taking both values through flush and process. With the
 # owner's OK (STATE decision 2026-12-06), for
 # such a plugin `gsdf kit validate` runs those two tests' job here instead: the opposite value, through
 # flush and through process, with the parameter's cookie and with none, read back each time.
@@ -2156,13 +2156,11 @@ def cmd_core(a):
         # contract), so a core starts as a valid empty one; the maker's own file is never touched.
         cm = d / "gsdf-core.cmake"
         if not cm.exists():
-            write(cm, "# How this core reaches GSDF plugins and the Bench (CORE-BLUEPRINT.md, the contract).\n"
+            write(cm, "# How this core reaches GSDF plugins (CORE-BLUEPRINT.md, the contract).\n"
                       "# Made by `gsdf core set` as an empty core; yours to extend.\n"
                       "add_library(gsdf_core INTERFACE)\n"
                       "# plugin.cpp includes <core>/part.h from here: include/<core>/part.h\n"
-                      "target_include_directories(gsdf_core INTERFACE \"${CMAKE_CURRENT_LIST_DIR}/include\")\n"
-                      "# .cpp files that call gsdf::registerBlocks / gsdf::registerBenchExtras, built into the Bench\n"
-                      "set(GSDF_CORE_BENCH_SOURCES \"\")\n")
+                      "target_include_directories(gsdf_core INTERFACE \"${CMAKE_CURRENT_LIST_DIR}/include\")\n")
             print("made %s (an empty core: add your parts under include/)" % cm)
         return print("your core: %s at %s — every new plugin builds on it" % (" ".join(a.name), d))
     c = core_info()

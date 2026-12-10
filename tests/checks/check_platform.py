@@ -9,14 +9,13 @@ import tempfile
 SRC_EXTS = (".h", ".hpp", ".hh", ".inl", ".c", ".cc", ".cpp", ".cxx")
 OBJC_EXTS = (".m", ".mm")
 # The shared code, relative to the GSDF root: the test plugins and their tests, and the SDK headers that hold the
-# DSP the test plugins play (their blocks, the block list and the graph that runs them), the chain file and the chain
-# that runs it, the Bench extras hook and the licensing slot. Each is a folder (walked) or a file.
+# DSP the test plugins play (their blocks, the block list and the graph that runs them) and the licensing slot.
+# Each is a folder (walked) or a file.
 SDK = "plugin-kit/framework/sdk"
 SHARED = (SDK + "/tests/plugins/test", SDK + "/tests/plugins/test_instrument", SDK + "/tests/plugins/tests",
           SDK + "/include/gsdf/ducker.h", SDK + "/include/gsdf/tanh_saturator.h",
           SDK + "/include/gsdf/instruments.h", SDK + "/include/gsdf/license_slot.h",
           SDK + "/include/gsdf/fader_mix.h", SDK + "/include/gsdf/sidechain_key.h", SDK + "/include/gsdf/blocks.h",
-          SDK + "/include/gsdf/chain_file.h", SDK + "/include/gsdf/block_chain.h", SDK + "/include/gsdf/bench_extras.h",
           SDK + "/include/gsdf/block_graph.h")
 PLATFORMS = ("mac", "win", "linux", "apple", "windows", "macos")  # the <os> in platform/<os>/
 

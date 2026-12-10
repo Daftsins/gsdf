@@ -1,16 +1,11 @@
 // BlockGraph (<gsdf/block_graph.h>), proven against hand wiring sample for sample (memcmp) at every rate and block size
 // of the thresholds grid, live and offline, with a burst key and with none:
-//   1. GSDF Test's graph against block_chain_test's hand-wired GSDF Test, at the defaults and moved settings; latency 28
-//   2. format1/nested.gsdf's shape as a graph against gsdf::BlockChain running that file, read through the format-1
-//      conversion
+//   1. GSDF Test's graph against the hand-wired GSDF Test in this file, at the defaults and moved settings; latency 28
 //   3. scratch graphs against a hand-written oracle each: a split summed at out, a key from a block's output, a dry/wet
 //      whose wet arrives first, a bypassed saturator, two wires into one input; and a single wire is a copy (-0.0f)
 //   4. every refusal, its exact text, the graph unchanged after it
 //   5. a block with no path to out never runs; no wire into out is silence at latency 0
 //   6. process() allocates nothing (a counting global operator new)
-//   7. every scratch graph of 3 and GSDF Test's graph, written with chainText, read back and run by gsdf::BlockChain,
-//      against the same graph built in code
-#include <gsdf/block_chain.h>
 #include <gsdf/block_graph.h>
 
 #include <atomic>
@@ -18,9 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <new>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -56,7 +49,7 @@ constexpr int kTestLatency = 28;
 
 using Block = gsdf::AudioBlock<float>;
 
-// ---- GSDF Test, wired by hand: block_chain_test.cpp's oracle, tests/plugins/test/plugin.cpp as it was. ----
+// ---- GSDF Test, wired by hand: the oracle of part 1, tests/plugins/test/plugin.cpp as it was. ----
 constexpr int kGain = 0, kMix = 1, kDrive = 2, kDuck = 3;
 constexpr float kDuckAttackMs = 5.0f, kDuckReleaseMs = 120.0f;
 struct Targets {
@@ -495,23 +488,11 @@ struct Counter {
 const gsdf::BlockType kCounterType[] = {gsdf::detail::blockTypeOf<Counter>()};
 const bool kCounterRegistered = gsdf::registerBlocks(kCounterType, 1);
 
-std::string readFile(const std::string& path) {
-  std::ifstream f(path);
-  std::stringstream s;
-  s << f.rdbuf();
-  return s.str();
-}
-
-std::string dirOf(const std::string& file) {
-  const size_t slash = file.find_last_of('/');
-  return slash == std::string::npos ? std::string(".") : file.substr(0, slash);
-}
-
 }  // namespace
 
 int main() {
   // ---- 1. GSDF Test's graph against the hand wiring. ----
-  const float moved[4] = {-12.0f, 50.0f, 10.0f, 60.0f};  // gain, mix, drive, duck: block_chain_test's moved settings
+  const float moved[4] = {-12.0f, 50.0f, 10.0f, 60.0f};  // gain, mix, drive, duck: the moved settings
   forGrid([&](const Stimulus& st, const Case& c) {
     for (int set = 0; set < 2; ++set) {
       const float* p = set == 0 ? kDefaults : moved;
@@ -533,55 +514,6 @@ int main() {
     }
   });
   std::printf("  1. GSDF Test: %d renders bit for bit\n", g_cases);
-
-  // ---- 2. nested.gsdf: the graph against BlockChain running the file. ----
-  {
-    const std::string path = dirOf(__FILE__) +
-                             "/../../plugin-kit/framework/sdk/tests/plugins/tests/bench/fixtures/format1/nested.gsdf";
-    const std::vector<const gsdf::BlockType*> list = gsdf::blockList();
-    const gsdf::ChainRead file = gsdf::readChain(readFile(path), list);
-    if (!file.ok) std::printf("FAIL %s: %s\n", path.c_str(), file.error.c_str()), ++failures;
-    const int before = g_cases;
-    if (file.ok) {
-      CHECK(file.file.format == 2 && file.renamed.empty());
-      auto settingsOf = [&](const std::string& id) {
-        std::vector<float> v;
-        for (const gsdf::ChainBlock& b : file.file.blocks)
-          if (b.id == id) v = b.settings;
-        if (v.empty()) std::printf("FAIL nested.gsdf has no block %s\n", id.c_str()), ++failures, v.assign(3, 0.0f);
-        return v;
-      };
-      forGrid([&](const Stimulus& st, const Case& c) {
-        const gsdf::ProcessSpec spec = specOf(c.rate, c.maxBlock, c.offline);
-        std::unique_ptr<gsdf::BlockChain> chain = gsdf::BlockChain::build(file.file, list);
-        chain->prepare(spec);
-        gsdf::BlockGraph g;
-        g.add<gsdf::blocks::DryWet>("outer", settingsOf("outer").data());
-        g.add<gsdf::blocks::TanhSaturator>("hot", settingsOf("hot").data());
-        g.add<gsdf::blocks::Ducker>("inner_duck", settingsOf("inner_duck").data());
-        g.add<gsdf::blocks::DryWet>("deep", settingsOf("deep").data());
-        g.add<gsdf::blocks::Gain>("deep_gain", settingsOf("deep_gain").data());
-        g.add<gsdf::blocks::Gain>("trim", settingsOf("trim").data());
-        g.add<gsdf::blocks::Ducker>("duck", settingsOf("duck").data());
-        const std::string why = connectAll(g, {"in>hot", "hot>inner_duck", "in.sidechain>inner_duck.key",
-                                               "inner_duck>deep.dry", "inner_duck>deep_gain", "deep_gain>deep.wet",
-                                               "in>outer.dry", "deep>outer.wet", "outer>trim", "trim>duck",
-                                               "in.sidechain>duck.key", "duck>out"});
-        if (!why.empty()) std::printf("FAIL nested graph: %s\n", why.c_str()), ++failures;
-        g.prepare(spec);
-        if (g.latencySamples() != chain->latencySamples() || g.latencySamples() != kTestLatency)
-          std::printf("FAIL nested: graph latency %d, chain %d\n", g.latencySamples(), chain->latencySamples()), ++failures;
-        const std::vector<float> a = render(st, c.block, c.withKey, [&](Block& io, const Block* k) {
-          chain->process(io, k, c.offline);
-        });
-        const std::vector<float> b = render(st, c.block, c.withKey, [&](Block& io, const Block* k) {
-          graphProcess(g, io, k, c.offline);
-        });
-        same("nested.gsdf", c, a, b);
-      });
-    }
-    std::printf("  2. nested.gsdf: %d renders bit for bit against BlockChain\n", g_cases - before);
-  }
 
   // ---- 3. Scratch graphs against their oracles. ----
   {
@@ -711,67 +643,6 @@ int main() {
     bool zero = true;
     for (float v : s) zero = zero && v == 0.0f;
     CHECK(zero);
-  }
-
-  // ---- 7. Written, read back, run by BlockChain: bit for bit the graph built in code. ----
-  {
-    const int before = g_cases;
-    const std::vector<const gsdf::BlockType*> list = gsdf::blockList();
-    struct Built {
-      const char* name;
-      void (*build)(gsdf::BlockGraph&);
-    };
-    const Built built[] = {{"split summed at out", &splitGraph}, {"ducker keyed from a block", &keyFromBlockGraph},
-                           {"dry/wet, wet first", &wetFirstGraph}, {"bypassed saturator", &bypassGraph},
-                           {"two wires into one input", &twoWiresGraph},
-                           {"GSDF Test", [](gsdf::BlockGraph& g) {
-                              const Targets t = targetsFrom(kDefaults);
-                              g.add<gsdf::blocks::DryWet>("mix", t.mix);
-                              g.add<gsdf::blocks::TanhSaturator>("drive", t.drive);
-                              g.add<gsdf::blocks::Gain>("gain", t.outDb);
-                              g.add<gsdf::blocks::Ducker>("duck", t.duck);
-                              const std::string why = connectAll(g, {"in>drive", "in>mix.dry", "drive>mix.wet", "mix>gain",
-                                                                     "gain>duck", "in.sidechain>duck.key", "duck>out"});
-                              if (!why.empty()) std::printf("FAIL GSDF Test: %s\n", why.c_str()), ++failures;
-                            }}};
-    for (const Built& b : built) {
-      gsdf::BlockGraph source;
-      b.build(source);
-      const std::string text = gsdf::chainText(gsdf::chainFileOf(source), list);
-      const gsdf::ChainRead file = gsdf::readChain(text, list);
-      if (!file.ok) {
-        std::printf("FAIL %s written:\n%s\nread back: %s\n", b.name, text.c_str(), file.error.c_str()), ++failures;
-        continue;
-      }
-      CHECK(gsdf::chainText(file.file, list) == text);
-      forGrid([&](const Stimulus& st, const Case& c) {
-        const gsdf::ProcessSpec spec = specOf(c.rate, c.maxBlock, c.offline);
-        gsdf::BlockGraph code;
-        b.build(code);
-        code.prepare(spec);
-        std::string why;
-        std::unique_ptr<gsdf::BlockChain> chain = gsdf::BlockChain::build(file.file, list, &why);
-        if (!chain) {
-          std::printf("FAIL %s: BlockChain refused it: %s\n", b.name, why.c_str()), ++failures;
-          return;
-        }
-        chain->prepare(spec);
-        if (chain->latencySamples() != code.latencySamples())
-          std::printf("FAIL %s from its file: latency %d, in code %d\n", b.name, chain->latencySamples(),
-                      code.latencySamples()), ++failures;
-        const std::vector<float> a = render(st, c.block, c.withKey, [&](Block& io, const Block* k) {
-          graphProcess(code, io, k, c.offline);
-        });
-        const std::vector<float> f = render(st, c.block, c.withKey, [&](Block& io, const Block* k) {
-          g_counting.store(true);
-          chain->process(io, k, c.offline);
-          g_counting.store(false);
-        });
-        same(std::string(b.name) + " from its file", c, a, f);
-      });
-    }
-    std::printf("  7. %d graphs from their files: %d renders bit for bit the graph built in code\n",
-                (int) (sizeof(built) / sizeof(built[0])), g_cases - before);
   }
 
   // ---- 6. No allocation in process: every render above ran with the counter on. ----
