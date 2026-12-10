@@ -39,7 +39,8 @@ task and check output, and say "`/gsdf:plan N` re-plans it."
 gsdf verify N
 ```
 
-Exit 0: go on. Exit 1: read the FAIL lines, fix the cause in place yourself, following
+`gsdf verify N` runs the steps for what the phase touched; a step stopped at its limit is a FAIL
+to fix like any other. Exit 0: go on. Exit 1: read the FAIL lines, fix the cause in place yourself, following
 `gsdf rules`, and run it again; don't spawn other agents to fix. Exit 3: perform each `AGENT`
 step (editor or MCP check, or ask the user to listen or look), record it with
 `gsdf verify-record <key> pass|fail "<what you saw>" --phase N`, and run verify again. Exit 2:

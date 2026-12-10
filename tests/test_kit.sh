@@ -15,6 +15,7 @@ for ext in clap vst3 component; do
   [ -n "$(find build -maxdepth 3 -name "*.$ext" -print -quit)" ] && ok "bundle .$ext" || { [ "$ext" = component ] && [ "$(uname)" != Darwin ] || bad "bundle .$ext"; }
 done
 ctest --test-dir build -C Release --output-on-failure >"$W/ctest.log" 2>&1 && ok "ctest (verify + realtime allocation audit)" || { bad "ctest"; tail -30 "$W/ctest.log"; }
+python3 "$ROOT/tests/checks/check_test_timeouts.py" --build-dir build >"$W/timeouts.log" 2>&1 && ok "every test has a TIMEOUT" || { bad "every test has a TIMEOUT"; tail -10 "$W/timeouts.log"; }
 # The guard runs inside the realtime binary and ctest only sees its exit code: run it directly and read
 # its verdict, else this test would pass whether or not the guard ran.
 if [ "$(uname)" = Darwin ]; then

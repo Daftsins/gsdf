@@ -16,10 +16,10 @@ right."
 **Edit directly.** No plans, no subagents, no `/gsdf:quick`, no commits. The tree accumulates
 until approve; `gsdf iter log` keeps a recoverable snapshot of each step.
 
-**Check the smallest thing that proves the change**: the tests next to the code you touched
+**Check the smallest thing that proves the change**: tests next to what you touched
 (one test binary, a `ctest -R` filter, one test file), or nothing for a comment or a string.
-Never a whole suite or a whole `config.json` verify step: the full run is approve's job
-(`gsdf verify`), and it runs everything before anything is committed.
+Never a whole suite or a whole `config.json` verify step: approve runs the steps for the areas
+you touched, and the full suite runs at milestone close (or `gsdf verify --full`).
 
 **Rebuild before every "try it".** `gsdf rebuild` builds and installs. The user is never told to
 run a command; a failed rebuild is yours to fix first. Then one line: what you did and what to

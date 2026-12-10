@@ -30,7 +30,7 @@ normal commands do the work; this one removes the pauses between them.
 | then, the last phase | stay in iterate mode and give the handoff. Approving it is the user's call. |
 | `blocked N` | stop. |
 | `waiting N` | stop: say which other project's phase it waits for (the line under `gsdf next`). |
-| `milestone-done` | the handoff, if this run built anything. |
+| `milestone-done` | the handoff, if this run built anything; the full suite (`gsdf milestone close`) is the user's call. |
 | `new-project` | stop: "Start with `/gsdf:new-project`." |
 
 **Stops:** the mockups, a check two fixes didn't cure, a blocked plan, a third fix in one area

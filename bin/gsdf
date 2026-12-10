@@ -7,7 +7,7 @@ Three owners hold every rule that used to be guessed in several places:
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
 VERSION = "2.2.0"
-import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
 from pathlib import Path
@@ -132,7 +132,10 @@ SETTINGS = [
     ("research", "auto|always|never", "auto", "when the planner researches before planning"),
     ("executor_model", "sonnet|opus|inherit", "sonnet", "model for executor agents (a blocked plan is retried on opus)"),
     ("review", "bool", True, "approve runs a root-cause review of the phase diff before the commit"),
-    ("verify_timeout", "int", 900, "seconds before one verify step is killed"),
+    # 540 = 2 x 267 s (the slowest step, `sdk`: bash tests/test_sdk.sh from a moved-aside build dir, measured 2026-12-10 on a
+    # Mac16,8; the others: plugins 121 s fresh build, test 65 s, validate 44 s, kit 33 s, leaks_changed <1 s) = 534 s, up to the next
+    # minute. The 2x covers a Mac half as fast; the per-test TIMEOUTs of plan 02-02 catch a hang inside a step far sooner.
+    ("verify_timeout", "int", 540, "seconds before one verify step is killed"),
     ("rebuild", "str", "", "rebuilds AND installs the product; runs before every 'try it'"),
 ]
 SET = {k: (t, d, h) for k, t, d, h in SETTINGS}
@@ -611,8 +614,8 @@ def cmd_lint(pl, p):
             if k.verifies and not k.fails_when: bad.append("%s: task %r has a <verify> but no <fails_when> — a check with no failure mode proves nothing" % (n, k.name))
             for kind, cmd in k.verifies:
                 if kind != "shell" or not cmd: continue
-                r = subprocess.run(["bash", "-n", "-c", cmd], capture_output=True, text=True)
-                if r.returncode: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (r.stderr.strip().splitlines() or ["?"])[-1]))
+                rc, rout, _, _ = run_limited(["bash", "-n", "-c", cmd], TOOL_QUERY_TIMEOUT)
+                if rc: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (rout.strip().splitlines() or ["?"])[-1]))
         if kit and not KIT_SKILL_RE.search(x.body) and any(SDK_CODE.search(f) for f in x.files):
             bad.append("%s: writes SDK code (%s) but never points its builder at the kit's `%s` skill — add to its tasks: "
                        "follow the `%s` skill (.claude/skills/%s/SKILL.md) and look up every SDK name with its MCP tools or llms-full.txt"
@@ -726,10 +729,10 @@ def snapshot(cwd, tag):
     """Iterate makes no commits, so park a recoverable snapshot in refs/gsdf/ (invisible to
     git log/status; restore with `git stash apply <ref>`)."""
     try:
-        h = subprocess.run(["git", "stash", "create"], cwd=cwd, capture_output=True, text=True, timeout=15)
-        if h.returncode == 0 and h.stdout.strip():
-            sha = h.stdout.strip()
-            subprocess.run(["git", "update-ref", "refs/gsdf/iter/%s/%s" % (tag, sha[:8]), sha], cwd=cwd, capture_output=True, timeout=15)
+        rc, out, _, _ = run_limited(["git", "stash", "create"], GIT_TIMEOUT, cwd=cwd, merge=False)
+        if rc == 0 and out.strip():
+            sha = out.strip()
+            run_limited(["git", "update-ref", "refs/gsdf/iter/%s/%s" % (tag, sha[:8]), sha], GIT_TIMEOUT, cwd=cwd)
     except Exception:
         pass
 
@@ -790,18 +793,142 @@ def cmd_phase_skip(pl, p, reason):
 # =====================================================================================
 def step_text(s):
     if isinstance(s, str): return s
-    if isinstance(s, dict): return s.get("run") or ("agent: " + s["agent"] if "agent" in s else "skip: " + str(s.get("skip")))
+    if isinstance(s, dict):
+        base = s.get("run") or ("agent: " + s["agent"] if "agent" in s else "skip: " + str(s.get("skip")))
+        extra = (["paths: " + ", ".join(as_list(s["paths"]))] if s.get("paths") else []) + (["milestone-only"] if s.get("milestone") else [])
+        return base + (" (%s)" % "; ".join(extra) if extra else "")
     return repr(s)
 
-def run_quiet(cmd, root, log, timeout):
-    t0 = datetime.now()
+def changed_files(root):
+    """(set of the files the phase changed, None), or (None, why not). Changed: a tracked file that differs from
+    HEAD (modified, deleted, both names of a rename: --no-renames) or a new file git does not ignore. Paths are
+    relative to `root`, as git prints them with --relative / ls-files."""
+    def git_(*a): return run_limited(["git", *a], GIT_TIMEOUT, cwd=root, merge=False)
+    if git_("rev-parse", "--is-inside-work-tree")[0]: return None, "not a git repository"
+    if git_("rev-parse", "--verify", "--quiet", "HEAD")[0]: return None, "no commit yet"
+    rc, d, _, _ = git_("diff", "-z", "--name-only", "--no-renames", "--relative", "HEAD", "--")
+    rc2, u, _, _ = git_("ls-files", "-z", "--others", "--exclude-standard")
+    if rc or rc2: return None, "git could not list the changed files"
+    return {n for n in (d + "\0" + u).split("\0") if n}, None
+
+def step_matches(paths, changed):
+    """A path ending in `/` covers the files under that folder; any other is a file name or an fnmatch glob."""
+    return any(f.startswith(x) if x.endswith("/") else fnmatch.fnmatchcase(f, x) for x in as_list(paths) for f in changed)
+
+def step_skip(step, changed):
+    """None when the step runs, else (kind, reason): kind "milestone" or "paths". changed None: every path step runs."""
+    if not isinstance(step, dict) or ("run" not in step and "agent" not in step): return None
+    if step.get("milestone"): return "milestone", "milestone-only — runs in gsdf verify --full"
+    paths = as_list(step.get("paths"))
+    if paths and changed is not None and not step_matches(paths, changed): return "paths", "no changed file under " + ", ".join(paths)
+    return None
+
+# The grace between SIGTERM and SIGKILL. docker.com/reference/cli/docker/container/stop/ (read 2026-12-10):
+# "--timeout ... If no default is configured for the container, the Daemon determines the default, and is
+# 10 seconds for Linux containers, and 30 seconds for Windows containers." POSIX only here, so the Linux 10 s.
+STOP_GRACE_S = 10
+# The limits below are 5x the slowest of 10 runs on this Mac (2026-12-10), rounded up to the next 10 s
+# (the next minute for the rebuild). 5x = 2x for a Mac half as fast as this one * 2.5x for running beside a
+# full `ctest -j` load; plan 02-02 measures that load ratio, and if it finds more, F is raised there and
+# these constants follow the same F.
+GIT_TIMEOUT = 10         # git stash create / update-ref / rev-parse / status in a repo: slowest `git stash create` 0.025 s; 5x = 0.13 s
+TOOL_QUERY_TIMEOUT = 10  # bash -n, `<tool> --version`, xattr, xcode-select, killall: slowest `node --version` 0.013 s; 5x = 0.07 s
+# Network limits bound the slow-network case, not the typical one: `git ls-remote --tags` slowest of 3 was 0.59 s
+# (5x = 3 s -> 10 s); a depth-1 clone of REPO slowest of 3 was 14.08 s (5x = 70 s -> 80 s).
+NET_QUERY_TIMEOUT = 10   # git ls-remote --tags: slowest 0.59 s, 5x -> 10 s
+CLONE_TIMEOUT = 80       # depth-1 clone: slowest 14.08 s, 5x -> 80 s
+UPDATE_PROBE_TIMEOUT = NET_QUERY_TIMEOUT * 2   # the detached `update --probe` makes at most two network queries: remote_tags, remote_version
+INSTALL_TIMEOUT = 50     # install.sh into a scratch project folder: slowest of 5 was 9.43 s; 5x = 47 s -> 50 s
+GENERATOR_TIMEOUT = 10   # `cmake -P gsdf_new_plugin.cmake`: slowest of 10 was 0.007 s; 5x = 0.04 s
+REBUILD_TIMEOUT = 360    # this project's rebuild command from scratch into a scratch build dir took 64 s on 2026-12-10; 5x = 320 s -> 360 s
+# Per-validator limits (plan 02-02's rule: measured seconds x 6, rounded up to the next 10 s, at least 10 s; the 6 and
+# its derivation are `rule` in plugin-kit/framework/sdk/tests/plugins/test_durations.json). Measured on 2026-12-10 on
+# a Mac16,8 with `gsdf kit validate` on GSDF Test and GSDF Test Instrument, 4 runs, one process at a time.
+CLAP_VALIDATOR_TIMEOUT = 10   # clap-validator validate <bundle>: slowest of 5 runs 0.10 s; 6x = 0.6 s -> the 10 s floor
+CLAP_PROBE_TIMEOUT = 10       # `gsdf kit clap-probe <bundle>`: slowest of 5 runs 0.07 s; 6x = 0.4 s -> the 10 s floor
+PLUGINVAL_TIMEOUT = 120       # pluginval --strictness-level 10 on one VST3: slowest of 7 runs 19 s; 6x = 114 s -> 120 s
+AUVAL_TIMEOUT = 70            # auval -v on one component: slowest of 7 runs 11 s; 6x = 66 s -> 70 s
+TIMED_OUT = 124          # the exit status coreutils `timeout` uses when it stops a command (man timeout)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM)   # SIGALRM: spawn_detached's own limit
+_LIVE = {}               # pgid -> Popen of the children this gsdf is waiting for
+_handlers = []
+
+def _group_alive(pgid):
+    try: os.killpg(pgid, 0); return True
+    except ProcessLookupError: return False
+    except PermissionError: return True
+
+def _stop_groups(procs):
+    """SIGTERM every group, wait up to STOP_GRACE_S for them to empty, then SIGKILL what is left.
+    `procs` maps pgid -> its leader's Popen; a leader that has exited is reaped so the group can empty."""
+    for pg in procs:
+        try: os.killpg(pg, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError): pass
+    end = time.monotonic() + STOP_GRACE_S
+    while time.monotonic() < end:
+        for pg, pr in procs.items():
+            pr.poll()
+        if not any(_group_alive(pg) for pg in procs): break
+        time.sleep(0.02)
+    for pg, pr in procs.items():
+        try: os.killpg(pg, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+        try: pr.wait(timeout=STOP_GRACE_S)
+        except subprocess.TimeoutExpired: pass
+
+def _on_stop_signal(signum, frame):
+    """gsdf itself is stopped: stop what it started first (children live in their own groups, so
+    the terminal's or a parent's signal never reached them), then die of the same signal."""
+    _stop_groups(dict(_LIVE))
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+def _install_handlers():
+    if _handlers: return
+    _handlers.append(True)
+    for sg in STOP_SIGNALS:
+        try: signal.signal(sg, _on_stop_signal)
+        except ValueError: pass          # not the main thread
+
+def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, capture=True, merge=True):
+    """Run a command in its own process group with a time limit; returns (code, output, secs, stopped).
+    On the limit the whole group gets SIGTERM, then SIGKILL after STOP_GRACE_S; after a normal end the
+    group is cleared too, so nothing the command started keeps running. Output is stdout+stderr
+    (merge=False: stdout only). capture=False lets the command write to this terminal."""
+    _install_handlers()
+    t0 = time.monotonic()
+    kw = {"shell": shell, "cwd": cwd, "env": env, "start_new_session": True,
+          "stdin": subprocess.PIPE if input is not None else subprocess.DEVNULL}
+    if capture:
+        kw["stdout"] = subprocess.PIPE
+        kw["stderr"] = subprocess.STDOUT if merge else subprocess.DEVNULL
+    proc = subprocess.Popen(args, **kw)
+    pgid = proc.pid                       # start_new_session: the child leads a group of its own
+    _LIVE[pgid] = proc; stopped = False; data = b""
     try:
-        r = subprocess.run(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-        code, out = r.returncode, (r.stdout or "") + (r.stderr or "")
-    except subprocess.TimeoutExpired as e:
-        code, out = 124, ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + "\n[killed after %ds]" % timeout
-    write(log, "$ %s\n%s" % (cmd, out))
-    return code, out, (datetime.now() - t0).seconds
+        try: data = proc.communicate(input.encode() if isinstance(input, str) else input, timeout=timeout)[0] or b""
+        except subprocess.TimeoutExpired as e:
+            stopped = True
+            _stop_groups({pgid: proc})
+            try: data = proc.communicate(timeout=STOP_GRACE_S)[0] or b""     # bounded: an unbounded read is the bug
+            except subprocess.TimeoutExpired as e2: data = e2.output or e.output or b""
+        else:
+            try: os.killpg(pgid, signal.SIGKILL)         # clear a leftover that outlived the command
+            except (ProcessLookupError, PermissionError): pass
+    finally: _LIVE.pop(pgid, None)
+    return (TIMED_OUT if stopped else proc.returncode), data.decode("utf-8", "replace"), time.monotonic() - t0, stopped
+
+def spawn_detached(args, timeout):
+    """Start `args` in a session of its own with no terminal; it stops itself after `timeout` s (main()
+    arms signal.alarm from GSDF_SELF_LIMIT, and the handler stops whatever it started)."""
+    env = dict(os.environ, GSDF_SELF_LIMIT=str(int(timeout)))
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env=env)
+
+def run_quiet(cmd, root, log, timeout):
+    code, out, secs, stopped = run_limited(cmd, timeout, shell=True, cwd=root)
+    write(log, "$ %s\n%s%s" % (cmd, out, "\n[stopped at its %d s limit]\n" % timeout if stopped else ""))
+    return code, out, int(secs), stopped
 
 def fail_excerpt(out, n=30):
     lines = [l for l in out.splitlines() if l.strip()]
@@ -852,54 +979,136 @@ def reuse_passed(cmd, passed):
         else: out.append(x)
     return " && ".join(out), reused
 
-def cmd_verify(pl, p, plans=False):
-    cfg = config(pl); root = pl.parent
-    v = cfg.get("verify") or {}
-    to = setting(pl, "verify_timeout")
-    rec = json.loads(read(p.f("VERIFY.json")) or "{}") if p.dir else {}
-    if not v and not plans:
-        print("NONE CONFIGURED — config.json has no `verify` steps. Nothing can be proven about phase %s." % p.id); return 2
-    fails = pending = 0
-    passed = set()                       # commands (and && parts) that passed in this run
+class VerifyRun:
+    """The counters of one verify run: `passed` holds commands (and && parts) that passed in it."""
+    def __init__(self):
+        self.fails = self.pending = self.ran = self.ok = 0
+        self.skipped = {"paths": 0, "milestone": 0}; self.passed = set(); self.failed = []; self.waiting = []
+
+def verify_steps(pl, v, rec, changed, full, run, hint):
+    """Run (or skip, or list) every step of `v`. `full` ignores paths and the milestone flag; `rec` holds the
+    agent steps' records; `hint` is the flag text of the `gsdf verify-record` line for a pending agent step."""
+    root = pl.parent; to = setting(pl, "verify_timeout")
     for k, s in v.items():
         if isinstance(s, dict) and "skip" in s: print("SKIP %s: %s" % (k, s["skip"])); continue
+        sk = None if full else step_skip(s, changed)
+        if sk: run.skipped[sk[0]] += 1; print("SKIP %s: %s" % (k, sk[1])); continue
         if isinstance(s, dict) and "agent" in s:
             r = rec.get(k)
             if r: print("%s %s (agent, %s): %s" % ("PASS" if r["result"] == "pass" else "FAIL", k, r["at"], r.get("note", "")))
-            else: pending += 1; print("AGENT %s: %s\n    do it, then: gsdf verify-record %s pass|fail \"<what you saw>\" --phase %s" % (k, s["agent"], k, p.id))
-            if r and r["result"] != "pass": fails += 1
+            else: run.pending += 1; run.waiting.append(k); print("AGENT %s: %s\n    do it, then: gsdf verify-record %s pass|fail \"<what you saw>\" %s" % (k, s["agent"], k, hint))
+            if r and r["result"] != "pass": run.fails += 1; run.failed.append(k)
             continue
         cmd = s if isinstance(s, str) else (s.get("run") if isinstance(s, dict) else None)
         if not isinstance(cmd, str) or not cmd.strip():
-            fails += 1; print("FAIL %s: not a command (%r) — use a string, {\"run\":…}, {\"agent\":…} or {\"skip\":…}" % (k, s)); continue
-        code, out, secs = run_quiet(cmd, root, pl / "logs" / ("verify-%s.log" % k), to)
-        if code == 0: passed.update([cmd.strip()] + and_chain(cmd)); print("PASS %s (%ds)" % (k, secs))
-        else: fails += 1; print("FAIL %s (exit %d, %ds) — full log: .planning/logs/verify-%s.log\n%s" % (k, code, secs, k, fail_excerpt(out)))
-    if plans:
-        for x in plans_of(p):
-            if x.status == "superseded": continue
-            for k in x.tasks:
-                for i, (kind, cmd) in enumerate(k.verifies):
-                    if kind != "shell": print("AGENT plan %s: %s — performed by the executor, see its summary" % (x.id, cmd[:80])); continue
-                    run, reused = reuse_passed(cmd, passed)
-                    code, out, secs = run_quiet(run, root, pl / "logs" / ("verify-%s-%s-%d.log" % (p.id, x.id, i)), to)
-                    if code == 0:
-                        passed.update([cmd.strip()] + and_chain(cmd))
-                        print("PASS plan %s: %s%s" % (x.id, cmd[:80], " (passed earlier in this run: %s)" % "; ".join(r[:40] for r in reused) if reused else ""))
-                    else: fails += 1; print("FAIL plan %s (exit %d): %s\n%s" % (x.id, code, cmd[:80], fail_excerpt(out, 15)))
-    drift = protect_drift(pl) if cfg.get("protected") else []
-    for d in drift: fails += 1; print("FAIL protected file changed: %s — only the user may accept this (gsdf protect accept \"<their reason>\")" % d)
-    if fails: return 1
-    if pending: print("verify: shell steps pass, %d agent step(s) still to record" % pending); return 3
-    print("verify %s: all steps pass" % p.id); return 0
+            run.fails += 1; run.failed.append(k); print("FAIL %s: not a command (%r) — use a string, {\"run\":…}, {\"agent\":…} or {\"skip\":…}" % (k, s)); continue
+        code, out, secs, stopped = run_quiet(cmd, root, pl / "logs" / ("verify-%s.log" % k), setting(pl, "verify_timeout")); run.ran += 1
+        if code == 0: run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd)); print("PASS %s (%ds)" % (k, secs))
+        elif stopped: run.fails += 1; run.failed.append(k); print("FAIL %s: stopped at its %d s limit (verify_timeout) — full log: .planning/logs/verify-%s.log\n%s" % (k, to, k, fail_excerpt(out)))
+        else: run.fails += 1; run.failed.append(k); print("FAIL %s (exit %d, %ds) — full log: .planning/logs/verify-%s.log\n%s" % (k, code, secs, k, fail_excerpt(out)))
 
-def cmd_verify_record(pl, p, key, result, note):
+def verify_plan_checks(pl, p, run, qualify=False):
+    """Every non-superseded plan's shell checks of phase `p`."""
+    root = pl.parent; to = setting(pl, "verify_timeout")
+    for x in plans_of(p):
+        pid = "%s-%s" % (p.id, x.id) if qualify else x.id       # --full spans phases, so a plan is named phase-plan
+        if x.status == "superseded": continue
+        for k in x.tasks:
+            for i, (kind, cmd) in enumerate(k.verifies):
+                if kind != "shell": print("AGENT plan %s: %s — performed by the executor, see its summary" % (pid, cmd[:80])); continue
+                rcmd, reused = reuse_passed(cmd, run.passed)
+                code, out, secs, stopped = run_quiet(rcmd, root, pl / "logs" / ("verify-%s-%s-%d.log" % (p.id, x.id, i)), setting(pl, "verify_timeout")); run.ran += 1
+                if code == 0:
+                    run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd))
+                    print("PASS plan %s: %s%s" % (pid, cmd[:80], " (passed earlier in this run: %s)" % "; ".join(r[:40] for r in reused) if reused else ""))
+                elif stopped: run.fails += 1; run.failed.append("plan " + pid); print("FAIL plan %s: stopped at its %d s limit (verify_timeout): %s\n%s" % (pid, to, cmd[:80], fail_excerpt(out, 15)))
+                else: run.fails += 1; run.failed.append("plan " + pid); print("FAIL plan %s (exit %d): %s\n%s" % (pid, code, cmd[:80], fail_excerpt(out, 15)))
+
+def verify_finish(pl, run, label):
+    """The summary line and the protected-file check; the exit code (1 fail, 3 agent steps pending, 0 pass)."""
+    print("verify %s: ran %d (%d passed, %d failed), skipped %d (%d by paths, %d milestone-only)" % (
+        label, run.ran, run.ok, run.ran - run.ok, run.skipped["paths"] + run.skipped["milestone"], run.skipped["paths"], run.skipped["milestone"]))
+    drift = protect_drift(pl) if config(pl).get("protected") else []
+    for d in drift: run.fails += 1; run.failed.append("protected " + d); print("FAIL protected file changed: %s — only the user may accept this (gsdf protect accept \"<their reason>\")" % d)
+    if run.fails: return 1
+    if run.pending: print("verify: shell steps pass, %d agent step(s) still to record" % run.pending); return 3
+    return 0
+
+def cmd_verify(pl, p, plans=False):
+    cfg = config(pl); root = pl.parent
+    v = cfg.get("verify") or {}
+    rec = json.loads(read(p.f("VERIFY.json")) or "{}") if p.dir else {}
+    if not v and not plans:
+        print("NONE CONFIGURED — config.json has no `verify` steps. Nothing can be proven about phase %s." % p.id); return 2
+    run = VerifyRun(); changed = None
+    if any(isinstance(s, dict) and s.get("paths") for s in v.values()):
+        changed, why = changed_files(root)
+        if changed is None: print("every step runs: %s" % why)
+    verify_steps(pl, v, rec, changed, False, run, "--phase %s" % p.id)
+    if plans: verify_plan_checks(pl, p, run)
+    code = verify_finish(pl, run, p.id)
+    if code == 0: print("verify %s: all steps pass" % p.id)
+    return code
+
+def head_commit(root):
+    code, out, _, _ = run_limited(["git", "rev-parse", "--verify", "--quiet", "HEAD"], GIT_TIMEOUT, cwd=root, merge=False)
+    return out.strip() if code == 0 and out.strip() else "none"
+
+def full_records(pl):
+    """The agent records of `gsdf verify --full` that were made at the commit HEAD is now."""
+    head = head_commit(pl.parent)
+    return {k: r for k, r in json.loads(read(pl / "FULL-VERIFY.json") or "{}").items() if isinstance(r, dict) and r.get("commit") == head}
+
+def cmd_verify_full(pl):
+    """Every step (paths and the milestone flag ignored) and every plan check of every phase of the roadmap.
+    Returns (exit code, failed names, agent steps still to record); a pass is written to state.json."""
+    v = config(pl).get("verify") or {}
+    run = VerifyRun()
+    verify_steps(pl, v, full_records(pl), None, True, run, "--full")
+    ms = mstate(pl)
+    for p in phases(pl):
+        if phase_state(pl, p, ms) != "skipped": verify_plan_checks(pl, p, run, True)
+    code = verify_finish(pl, run, "--full")
+    if code == 0:
+        print("verify --full: all steps pass")
+        with locked(pl):
+            ms = mstate(pl); ms["full_suite"] = {"passed": now(), "commit": head_commit(pl.parent)}; save_mstate(pl, ms)
+    return code, run.failed, run.waiting
+
+def cmd_verify_record(pl, p, key, result, note, full=False):
     if (config(pl).get("verify") or {}).get(key) is None: raise GsdfError("no verify step %r in config.json" % key)
-    make_dir(pl, p)
-    f = p.f("VERIFY.json"); rec = json.loads(read(f) or "{}")
-    rec[key] = {"result": result, "note": note, "at": now()}
+    if full:
+        f = pl / "FULL-VERIFY.json"; rec = json.loads(read(f) or "{}")
+        rec[key] = {"result": result, "note": note, "at": now(), "commit": head_commit(pl.parent)}
+    else:
+        make_dir(pl, p)
+        f = p.f("VERIFY.json"); rec = json.loads(read(f) or "{}")
+        rec[key] = {"result": result, "note": note, "at": now()}
     write(f, json.dumps(rec, indent=2) + "\n"); print("recorded %s: %s" % (key, result))
 
+def cmd_milestone_close(pl, name):
+    """Close the milestone: refuse while a phase is open; run the full suite; only a pass archives the roadmap and phases."""
+    slug_ = slug(name); root = pl.parent
+    verb, _, why = route(pl)
+    if verb != "milestone-done": raise GsdfError("not closed: the milestone is not done (gsdf next says %s: %s)" % (verb, why))
+    dest = pl / "milestones" / slug_
+    if dest.exists(): raise GsdfError("not closed: .planning/milestones/%s already exists — pick another name" % slug_)
+    code, failed, waiting = cmd_verify_full(pl)
+    if code == 1: print("not closed: the full suite failed (%s)" % ", ".join(failed)); return 1
+    if code == 3:
+        print("not closed: record %s first: gsdf verify-record %s pass|fail \"<what you saw>\" --full" % (waiting[0], waiting[0])); return 3
+    srcs = [pl / "ROADMAP.md"] + sorted((pl / "phases").iterdir()) + ([pl / "FULL-VERIFY.json"] if (pl / "FULL-VERIFY.json").exists() else [])
+    with locked(pl):
+        dest.mkdir(parents=True)
+        for s in srcs:
+            to = dest / s.name
+            # git mv only moves what git tracks; a folder counts when any file in it is tracked
+            if run_limited(["git", "ls-files", "--error-unmatch", "--", str(s)], GIT_TIMEOUT, cwd=root, merge=False)[0] == 0:
+                c, o, _, _ = run_limited(["git", "mv", str(s), str(to)], GIT_TIMEOUT, cwd=root)
+                if c: raise GsdfError("git mv %s failed: %s" % (s.name, o.strip()))
+            else: s.rename(to)
+        ms = mstate(pl); ms.update(active="", mode="idle", since=now()); save_mstate(pl, ms)
+    print("milestone %r closed: archived in .planning/milestones/%s" % (name, slug_)); return 0
 
 # =====================================================================================
 # Root-cause gates
@@ -920,9 +1129,10 @@ def cmd_red(pl, ref):
     for k in x.tasks:
         for kind, cmd in k.verifies:
             if kind != "shell": continue
-            code, out, _ = run_quiet(cmd, pl.parent, pl / "logs" / ("red-%s-%s.log" % (p.id, x.id)), setting(pl, "verify_timeout"))
+            code, out, _, stopped = run_quiet(cmd, pl.parent, pl / "logs" / ("red-%s-%s.log" % (p.id, x.id)), setting(pl, "verify_timeout"))
             rec.append({"task": k.name, "cmd": cmd, "exit": code})
             if code == 0: weak += 1; print("PASSES BEFORE THE WORK: %r — %s\n    this check cannot prove the task; make it test the new behaviour" % (k.name, cmd[:100]))
+            elif stopped: print("red %r: stopped at its %d s limit (verify_timeout) — it does not fail on its own, it hangs; command: %s" % (k.name, setting(pl, "verify_timeout"), cmd[:80]))
             else: print("red %r (exit %d) — good, it fails before the work" % (k.name, code))
     with locked(pl):
         f = p.f("RED.json"); allr = json.loads(read(f) or "{}"); allr[x.id] = {"at": now(), "checks": rec}
@@ -968,11 +1178,11 @@ def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
     if check.startswith("agent:"):
         print("check is an agent/ear check: confirm out loud that you reproduced it before changing anything")
     else:
-        code, out, _ = run_quiet(check, pl.parent, pl / "logs" / "fix-start.log", setting(pl, "verify_timeout"))
+        code, out, _, stopped = run_quiet(check, pl.parent, pl / "logs" / "fix-start.log", setting(pl, "verify_timeout"))
         if code == 0:
             raise GsdfError("the check PASSES now, so it does not reproduce the bug. Write a check that fails "
                             "because of the bug, then start the fix.")
-        print("reproduced (check exits %d)" % code)
+        print("reproduced (%s)" % ("check stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "check exits %d" % code))
     ms = mstate(pl)
     if ms.get("fix"): raise GsdfError("a fix was opened meanwhile (%s)" % ms["fix"]["symptom"])
     ms["fix"] = {"phase": p.id.canon if p else "", "quick": quick or "", "symptom": symptom, "check": check, "files": sorted(files), "reviewed": reviewed or "", "at": now()}
@@ -984,8 +1194,8 @@ def cmd_fix_done(pl, cause, family, more_files):
     if len(cause.split()) < 4: raise GsdfError("--cause must say WHY it happened (the mechanism), not just what changed")
     if len(family.split()) < 4: raise GsdfError("--family must name where else this cause could live and what you checked there")
     if not fx["check"].startswith("agent:"):
-        code, out, _ = run_quiet(fx["check"], pl.parent, pl / "logs" / "fix-done.log", setting(pl, "verify_timeout"))
-        if code: raise GsdfError("the check still fails (exit %d) — the fix is not done:\n%s" % (code, fail_excerpt(out, 12)))
+        code, out, _, stopped = run_quiet(fx["check"], pl.parent, pl / "logs" / "fix-done.log", setting(pl, "verify_timeout"))
+        if code: raise GsdfError("the check still fails (%s) — the fix is not done:\n%s" % ("stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "exit %d" % code, fail_excerpt(out, 12)))
     files = sorted(set(fx["files"]) | {f.strip() for f in (more_files or "").split(",") if f.strip()})
     line = "FIX: %s | cause: %s | family: %s | check: %s%s [%s]" % (
         fx["symptom"], cause, family, fx["check"], (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
@@ -1043,6 +1253,8 @@ def cmd_state(pl):
     print("next: %s%s   (%s)" % (v, " " + str(p.id) if p else "", why))
     if ms.get("active"): print("active: %s · mode %s · since %s" % (ms["active"], ms.get("mode", "?"), ms.get("since", "?")))
     if ms.get("fix"): print("open fix: %s" % ms["fix"]["symptom"])
+    fs = ms.get("full_suite")
+    print("full suite: last passed %s at %s" % (fs["passed"], fs["commit"][:7]) if fs else "full suite: not passed yet")
     t = read(pl / "STATE.md")
     for h in ("Decisions", "Deferred", "Blockers"):
         s = section(t, h)
@@ -1052,9 +1264,9 @@ def cmd_rebuild(pl):
     c = setting(pl, "rebuild")
     if not c: raise GsdfError('nothing to rebuild with. Set it: gsdf cfg rebuild "<command that builds and installs>"')
     warn_cloud(pl.parent)
-    code, out, secs = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", 3600)
+    code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", REBUILD_TIMEOUT)
     if code:
-        print(fail_excerpt(out, 15)); print("rebuild FAILED (exit %d, %ds) — full log: .planning/logs/rebuild.log" % (code, secs)); return 1
+        print(fail_excerpt(out, 15)); print("rebuild FAILED (%s, %ds) — full log: .planning/logs/rebuild.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
     print("rebuilt and installed (%ds)" % secs); return 0
 
 def presets_dir():
@@ -1064,22 +1276,45 @@ def preset_names():
 
 def cfg_verify(pl, key, value):
     """`gsdf cfg verify` lists the steps; `verify.<step>` shows one; with a value it sets it:
-    a shell command, `agent: <what to check>`, `skip: <why>`, or `remove`."""
+    a shell command, `agent: <what to check>`, `skip: <why>`, or `remove`. `verify.<step>.paths <path>...`
+    (a folder ends in `/`, or a file or glob; `remove` drops them) and `verify.<step>.milestone on|off`
+    say which changes a shell step covers and whether it runs only at the milestone."""
     steps = config(pl).get("verify") or {}
     if key == "verify":
         if value: raise GsdfError("name the step: gsdf cfg verify.<step> \"<command>\"")
         for k, s in steps.items(): print("%-16s %s" % (k, step_text(s)))
         return print("(no verify steps)") if not steps else None
-    name = key.split(".", 1)[1]
+    name, _, field = key.split(".", 1)[1].partition(".")
     if not re.match(r"^[A-Za-z][\w-]*$", name): raise GsdfError("a verify step name is letters, digits, _ and - (got %r)" % name)
+    if field not in ("", "paths", "milestone"): raise GsdfError("a verify step has .paths and .milestone (got .%s)" % field)
     if not value:
         if name not in steps: raise GsdfError("no verify step %r (have: %s)" % (name, ", ".join(steps) or "none"))
-        return print(step_text(steps[name]))
+        s = steps[name]
+        if field == "paths": return print("\n".join(as_list(s.get("paths") if isinstance(s, dict) else None)) or "(no paths: the step always runs)")
+        if field == "milestone": return print("on" if isinstance(s, dict) and s.get("milestone") else "off")
+        return print(step_text(s))
     r = " ".join(value).strip()
     cfg = config(pl, strict=True); v = cfg.setdefault("verify", {})
+    if field:
+        s = v.get(name)
+        if s is None: raise GsdfError("no verify step %r (have: %s)" % (name, ", ".join(v) or "none"))
+        d = {"run": s} if isinstance(s, str) else dict(s)
+        if "run" not in d and not (field == "milestone" and "agent" in d): raise GsdfError("verify.%s is not a shell step: only a shell step has .%s" % (name, field))
+        if field == "paths":
+            if r == "remove": d.pop("paths", None)
+            else: d["paths"] = [x for x in value if x.strip()]
+        else:
+            if r not in ("on", "off"): raise GsdfError("verify.%s.milestone is on or off (got %r)" % (name, r))
+            if r == "on": d["milestone"] = True
+            else: d.pop("milestone", None)
+        v[name] = d["run"] if list(d) == ["run"] else d
+        save_config(pl, cfg); return print("verify.%s = %s" % (name, step_text(v[name])))
     if r == "remove": v.pop(name, None); save_config(pl, cfg); return print("verify.%s removed" % name)
     m = re.match(r"^(agent|skip):\s*(.+)$", r, re.S)
-    v[name] = {m.group(1): m.group(2).strip()} if m else r
+    old = v.get(name)
+    if m: v[name] = {m.group(1): m.group(2).strip()}
+    elif isinstance(old, dict) and "run" in old: v[name] = dict(old, run=r)           # a new command keeps the step's paths and milestone flag
+    else: v[name] = r
     save_config(pl, cfg); print("verify.%s = %s" % (name, step_text(v[name])))
 
 def cfg_preset(pl, value):
@@ -1467,11 +1702,11 @@ def raw_url(path, ref=None):
     return m and "https://raw.githubusercontent.com/%s/%s/%s/%s" % (m.group(1), m.group(2), ref or BRANCH, path)
 def remote_tags():
     try:
-        r = subprocess.run(["git", "ls-remote", "--tags", REPO], capture_output=True, text=True, timeout=30)
-        if r.returncode: return []
+        rc, rout, _, _ = run_limited(["git", "ls-remote", "--tags", REPO], NET_QUERY_TIMEOUT, merge=False)
+        if rc: return []
     except (OSError, subprocess.SubprocessError): return []
     sha = {}
-    for line in r.stdout.splitlines():
+    for line in rout.splitlines():
         p = line.split()
         if len(p) != 2: continue
         name, peeled = p[1].rsplit("/", 1)[-1], p[1].endswith("^{}")
@@ -1490,8 +1725,8 @@ def remote_version(ref=None):
     return m.group(1) if m else die("no VERSION in %s" % u)
 def remote_head(ref=None):
     try:
-        r = subprocess.run(["git", "ls-remote", REPO, ref or BRANCH], capture_output=True, text=True, timeout=30)
-        return r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
+        rc, rout, _, _ = run_limited(["git", "ls-remote", REPO, ref or BRANCH], NET_QUERY_TIMEOUT, merge=False)
+        return rout.split()[0] if rc == 0 and rout.split() else None
     except (OSError, subprocess.SubprocessError): return None
 def source_checkout():
     for c in [Path.cwd().resolve(), *Path.cwd().resolve().parents]:
@@ -1521,20 +1756,20 @@ def cmd_update(check=False, force=False, track_main=False):
     if check: print("--check: nothing was written."); return 0
     sc = source_checkout()
     if sc and not force:
-        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=sc, capture_output=True, text=True).stdout.strip()
+        dirty = run_limited(["git", "status", "--porcelain"], GIT_TIMEOUT, cwd=sc, merge=False)[1].strip()
         if dirty: die("refusing: %s is a GSDF checkout with uncommitted changes. ./install.sh --global installs THIS tree." % sc)
     tmp = tempfile.mkdtemp(prefix="gsdf-update-")
     try:
-        r = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", ref, REPO, tmp + "/src"], capture_output=True, text=True, timeout=300)
-        if r.returncode: die("clone failed: %s" % ((r.stderr.strip().splitlines() or [""])[-1]))
+        rc, rout, _, stopped = run_limited(["git", "clone", "--quiet", "--depth", "1", "--branch", ref, REPO, tmp + "/src"], CLONE_TIMEOUT)
+        if rc: die("clone failed: %s" % ("stopped at its %d s limit (CLONE_TIMEOUT)" % CLONE_TIMEOUT if stopped else (rout.strip().splitlines() or [""])[-1]))
         src = Path(tmp) / "src"
         got = re.search(r'^VERSION\s*=\s*"([^"]+)"', read(src / "bin" / "gsdf"), re.M)
         if not got or got.group(1) != rv: die("the clone says %s but %s advertised %s — refusing" % (got and got.group(1), ref, rv))
         root = install_root()
         args = ["--global"] if (root is None or root == Path.home() / ".claude") else [str(root.parent)]
         sys.stdout.flush()
-        if subprocess.run(["bash", str(src / "install.sh")] + args).returncode: die("install.sh failed")
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=src, capture_output=True, text=True).stdout.strip()
+        if run_limited(["bash", str(src / "install.sh")] + args, INSTALL_TIMEOUT, capture=False)[0]: die("install.sh failed or stopped at its %d s limit (INSTALL_TIMEOUT)" % INSTALL_TIMEOUT)
+        sha = run_limited(["git", "rev-parse", "HEAD"], GIT_TIMEOUT, cwd=src, merge=False)[1].strip()
         write(receipt_file(), json.dumps({"version": rv, "commit": sha or (rsha or "unknown"), "source": REPO + "@" + ref,
                                           "installed": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")}, indent=2) + "\n")
     finally:
@@ -1551,8 +1786,7 @@ def cmd_update_bg(probe=False):
         try: fresh = (datetime.now() - datetime.fromisoformat(c.get("checked", ""))).total_seconds() < 3600
         except ValueError: fresh = False
         if not fresh:
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update", "--probe"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            spawn_detached([sys.executable, str(Path(__file__).resolve()), "update", "--probe"], UPDATE_PROBE_TIMEOUT)
         return 0
     tags = remote_tags(); rv = remote_version(tags[0][1] if tags else BRANCH)
     if rv: write(UPDATE_CACHE, json.dumps({"latest": rv, "checked": datetime.now().isoformat(timespec="seconds")}) + "\n")
@@ -1674,7 +1908,7 @@ def node_note(k):
     start; builders then read llms-full.txt, which holds the same facts. Say which applies."""
     n = shutil.which("node")
     if n:
-        v = subprocess.run([n, "--version"], capture_output=True, text=True).stdout.strip()
+        v = run_limited([n, "--version"], TOOL_QUERY_TIMEOUT, merge=False)[1].strip()
         return "lookup server   node %s (local, offline) — restart Claude Code once after linking" % v
     return ("lookup server   needs Node.js, which is not installed — Claude reads %s instead (same facts, "
             "offline). Install Node (nodejs.org or `brew install node`) to get the lookups." % (Path(k) / "framework" / "llms-full.txt"))
@@ -1687,9 +1921,9 @@ def xattrs(path):
     if hasattr(os, "listxattr"):
         try: return {n: b"" for n in os.listxattr(path)}
         except OSError: return {}
-    try: r = subprocess.run(["xattr", str(path)], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired): return {}
-    return {n.strip(): b"" for n in r.stdout.splitlines() if n.strip()} if r.returncode == 0 else {}
+    try: rc, rout, _, _ = run_limited(["xattr", str(path)], TOOL_QUERY_TIMEOUT, merge=False)
+    except OSError: return {}
+    return {n.strip(): b"" for n in rout.splitlines() if n.strip()} if rc == 0 else {}
 
 def cloud_folder(path, home=None, attrs=None):
     """Why `path` sits in a cloud-synced folder, or ''. Seen on macOS: a build there gets
@@ -1765,7 +1999,7 @@ def install_tool(tools, name, url, fetch, sha256=None):
             for inner in [tmp / m.filename for m in z.infolist() if m.filename.endswith((".tar.gz", ".tgz"))]:
                 with tarfile.open(inner) as tf: tf.extractall(tmp, filter="data")  # some releases zip a tarball
                 inner.unlink()
-        if platform_system() == "Darwin": subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(tmp)], capture_output=True)
+        if platform_system() == "Darwin": run_limited(["xattr", "-dr", "com.apple.quarantine", str(tmp)], TOOL_QUERY_TIMEOUT)
         if not find_program(tmp, name): raise GsdfError("%s: no %s program inside %s" % (name, name, url.rsplit("/", 1)[-1]))
         if dest.exists(): shutil.rmtree(dest, ignore_errors=True)   # an earlier broken attempt
         os.rename(tmp, dest)
@@ -1790,7 +2024,7 @@ CMAKE_MIN = (3, 21)          # the SDK's cmake_minimum_required (plugin-kit/fram
 TOOL_LINKS = {"cmake": ("cmake", "ctest", "cpack"), "node": ("node",)}
 
 def cmake_version(path):
-    out = subprocess.run([str(path), "--version"], capture_output=True, text=True).stdout
+    out = run_limited([str(path), "--version"], TOOL_QUERY_TIMEOUT, merge=False)[1]
     m = re.search(r"(\d+)\.(\d+)", out)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
@@ -1826,8 +2060,8 @@ def ensure_xcode():
     """Apple's developer tools (compiler, git) can only come from Apple's installer."""
     import platform
     if platform.system() != "Darwin": return
-    if subprocess.run(["xcode-select", "-p"], capture_output=True).returncode == 0: return
-    subprocess.Popen(["xcode-select", "--install"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if run_limited(["xcode-select", "-p"], TOOL_QUERY_TIMEOUT)[0] == 0: return
+    run_limited(["xcode-select", "--install"], TOOL_QUERY_TIMEOUT)      # opens Apple's installer window and returns
     raise GsdfError("Apple's developer tools (compiler, git) are not installed. A window from Apple has opened: "
                     "click Install, wait until it finishes, then run this again.")
 
@@ -1891,8 +2125,8 @@ def cmd_kit(a):
         warn_cloud(d if d.exists() else d.parent)
         args = [str(cm), "-DNAME=%s" % " ".join(a.name), "-DDIR=%s" % out, "-DSDK=%s" % (k / "framework" / "sdk"), "-DTYPE=%s" % ("instrument" if a.instrument else "effect")]
         if a.vendor: args.append("-DVENDOR=%s" % a.vendor)
-        r = subprocess.run(args + ["-P", str(k / "framework" / "sdk" / "cmake" / "gsdf_new_plugin.cmake")], capture_output=True, text=True)
-        if r.returncode: raise GsdfError("generator failed:\n" + tail(r.stdout + r.stderr, 15))
+        rc, rout, _, stopped = run_limited(args + ["-P", str(k / "framework" / "sdk" / "cmake" / "gsdf_new_plugin.cmake")], GENERATOR_TIMEOUT)
+        if rc: raise GsdfError("generator %s:\n" % ("stopped at its %d s limit (GENERATOR_TIMEOUT)" % GENERATOR_TIMEOUT if stopped else "failed") + tail(rout, 15))
         if merge_into:
             clash = [x.name for x in out.iterdir() if (d / x.name).exists() and x.name != ".gitignore"]
             if clash: shutil.rmtree(out.parent); raise GsdfError("%s already has %s — move them away first" % (d, ", ".join(clash)))
@@ -1904,19 +2138,8 @@ def cmd_kit(a):
         return print("plugin project at %s (built from the GSDF kit, GSDF SDK %s)" % (d, info["version"]))
     if a.sub == "install":
         root = (planning() or Path.cwd() / ".planning").parent
-        dest = {"Darwin": {"clap": "~/Library/Audio/Plug-Ins/CLAP", "vst3": "~/Library/Audio/Plug-Ins/VST3", "component": "~/Library/Audio/Plug-Ins/Components"},
-                "Windows": {"clap": os.path.expandvars(r"%COMMONPROGRAMFILES%\CLAP"), "vst3": os.path.expandvars(r"%COMMONPROGRAMFILES%\VST3")},
-                "Linux": {"clap": "~/.clap", "vst3": "~/.vst3"}}.get(platform.system(), {})
-        n = 0
-        for ext, where in dest.items():
-            for b in sorted((root / "build").rglob("*." + ext)) if (root / "build").is_dir() else []:
-                if "CMakeFiles" in b.parts: continue
-                t = Path(os.path.expanduser(where)) / b.name; t.parent.mkdir(parents=True, exist_ok=True)
-                if t.is_dir() and not t.is_symlink(): shutil.rmtree(t)
-                elif t.exists() or t.is_symlink(): t.unlink()
-                (shutil.copytree if b.is_dir() else shutil.copy2)(b, t); n += 1
-        if platform.system() == "Darwin": subprocess.run(["killall", "-9", "AudioComponentRegistrar"], capture_output=True)
-        if not n: raise GsdfError("no built plugins under build/ — build first")
+        n = kit_install(root)
+        if platform.system() == "Darwin": run_limited(["killall", "-9", "AudioComponentRegistrar"], TOOL_QUERY_TIMEOUT)
         return print("installed %d plugin bundle(s) into the system plug-in folders" % n)
     pl = need()
     if a.sub == "link":
@@ -1955,36 +2178,92 @@ def cmd_kit(a):
     if a.sub == "validate":
         return cmd_kit_validate(pl, k, info)
 
+def install_destinations():
+    import platform
+    return {"Darwin": {"clap": "~/Library/Audio/Plug-Ins/CLAP", "vst3": "~/Library/Audio/Plug-Ins/VST3", "component": "~/Library/Audio/Plug-Ins/Components"},
+            "Windows": {"clap": os.path.expandvars(r"%COMMONPROGRAMFILES%\CLAP"), "vst3": os.path.expandvars(r"%COMMONPROGRAMFILES%\VST3")},
+            "Linux": {"clap": "~/.clap", "vst3": "~/.vst3"}}.get(platform.system(), {})
+
+# `format` in a products manifest -> the bundle's file extension (GsdfSDKHelpers.cmake: gsdf_add_plugin writes clap, vst3, au)
+PRODUCT_EXT = {"clap": "clap", "vst3": "vst3", "au": "component"}
+NO_PRODUCTS = "build/ declares no products (no build/gsdf-products-*.json) — reconfigure the build with GSDF SDK 3.1.0 or later"
+
+def product_bundles(root):
+    """(products, fixtures, manifests) of `root`/build: the bundles every build/gsdf-products-<config>.json
+    lists (gsdf_add_plugin writes them; a FIXTURE plugin is not in it), the other bundles found under build/
+    (fixtures, only to be named), and the manifest file names. products is a list of (path, extension)."""
+    build = root / "build"
+    mans = sorted(build.glob("gsdf-products-*.json")) if build.is_dir() else []
+    prod = {}
+    for m in mans:
+        try: items = json.loads(read(m)).get("products", [])
+        except (ValueError, AttributeError): raise GsdfError("%s is not a products manifest (invalid JSON)" % m.name)
+        for it in items:
+            if it.get("format") in PRODUCT_EXT: prod[Path(it["path"]).resolve()] = PRODUCT_EXT[it["format"]]
+    fixtures = sorted(b for e in PRODUCT_EXT.values() for b in build.rglob("*." + e)
+                      if "CMakeFiles" not in b.parts and b.resolve() not in prod) if build.is_dir() else []
+    return sorted(prod.items()), fixtures, [m.name for m in mans]
+
+def name_fixtures(fixtures, manifests):
+    for f in fixtures: print("SKIP fixture %s: not a product (not in %s)" % (f.name, ", ".join("build/" + m for m in manifests)))
+
+def kit_install(root):
+    """Copies the build's product bundles into the system plug-in folders; names each fixture it leaves. Returns the count."""
+    products, fixtures, mans = product_bundles(root)
+    if not mans or not products: raise GsdfError("install: " + NO_PRODUCTS)
+    dest = install_destinations(); n = 0
+    for b, ext in products:
+        if ext not in dest: continue
+        if not b.exists(): raise GsdfError("install: %s is listed in the build's products but is not built — build first" % b.name)
+        t = Path(os.path.expanduser(dest[ext])) / b.name; t.parent.mkdir(parents=True, exist_ok=True)
+        if t.is_dir() and not t.is_symlink(): shutil.rmtree(t)
+        elif t.exists() or t.is_symlink(): t.unlink()
+        (shutil.copytree if b.is_dir() else shutil.copy2)(b, t); n += 1
+    name_fixtures(fixtures, mans)
+    if not n: raise GsdfError("no product bundles to install for this system — build first")
+    return n
+
+def run_clap_probe(b):
+    """(exit code, parsed result or None, stopped at its limit, raw output) of `gsdf kit clap-probe <bundle>`."""
+    cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "kit", "clap-probe", str(b)]
+    rc, out, _, stopped = run_limited(cmd, CLAP_PROBE_TIMEOUT, merge=False)
+    try: probe = json.loads(out[:out.rindex("}") + 1])
+    except ValueError: probe = None
+    return rc, probe, stopped, out if probe else run_limited(cmd, CLAP_PROBE_TIMEOUT)[1]
+
 def cmd_kit_validate(pl, k, info):
-    """Every validator on every bundle under build/. One line per check, full logs on disk."""
+    """Every validator on every product bundle of the build (build/gsdf-products-*.json). One line per check, full logs on disk."""
     import platform, plistlib
-    root = pl.parent; fails = 0; to = setting(pl, "verify_timeout")
-    found = {e: sorted(p for p in (root / "build").rglob("*." + e) if p.is_dir() or p.is_file()) for e in ("clap", "vst3", "component")} if (root / "build").is_dir() else {}
-    found = {e: [p for p in ps if "CMakeFiles" not in p.parts] for e, ps in found.items()}
-    if not any(found.values()): print("FAIL validate: no built plugin bundles under build/ — build first"); return 1
-    def run(name, cmd):
+    root = pl.parent; fails = 0
+    if not (root / "build").is_dir(): print("FAIL validate: no built plugin bundles under build/ — build first"); return 1
+    products, fixtures, mans = product_bundles(root)
+    if not products: print("FAIL validate: " + NO_PRODUCTS); return 1
+    found = {e: [b for b, x in products if x == e] for e in PRODUCT_EXT.values()}
+    name_fixtures(fixtures, mans)
+    for b, _ in products:
+        if not b.exists(): fails += 1; print("FAIL validate: %s is listed in the build's products but is not built — build first" % b.name)
+    found = {e: [b for b in bs if b.exists()] for e, bs in found.items()}
+    def run(name, cmd, timeout, const):
         nonlocal fails
-        code, out, secs = run_quiet(cmd, root, pl / "logs" / ("validate-%s.log" % slug(name)), to)
-        if code: fails += 1; print("FAIL %s (exit %d) — full log .planning/logs/validate-%s.log\n%s" % (name, code, slug(name), fail_excerpt(out, 20)))
+        code, out, secs, stopped = run_quiet(cmd, root, pl / "logs" / ("validate-%s.log" % slug(name)), timeout)
+        if code: fails += 1; print("FAIL %s (%s) — full log .planning/logs/validate-%s.log\n%s" % (name, "stopped at its %d s limit (%s)" % (timeout, const) if stopped else "exit %d" % code, slug(name), fail_excerpt(out, 20)))
         else: print("PASS %s (%ds)" % (name, secs))
     cv, pv = tool_path("clap-validator"), tool_path("pluginval")
     for b in found.get("clap", []):
         if not cv: fails += 1; print("FAIL clap-validator: not installed — gsdf kit tools"); continue
-        pr = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "kit", "clap-probe", str(b)], capture_output=True, text=True, timeout=to)
-        try: probe = json.loads(pr.stdout[:pr.stdout.rindex("}") + 1])
-        except ValueError: probe = None
+        prc, probe, pstopped, praw = run_clap_probe(b)
         if probe is None:
-            fails += 1; print("FAIL clap-probe %s (exit %d): could not load it\n%s" % (b.name, pr.returncode, fail_excerpt(pr.stdout + pr.stderr, 20))); continue
+            fails += 1; print("FAIL clap-probe %s (%s): could not load it\n%s" % (b.name, "stopped at its %d s limit (CLAP_PROBE_TIMEOUT)" % CLAP_PROBE_TIMEOUT if pstopped else "exit %d" % prc, fail_excerpt(praw, 20))); continue
         if not probe["lone_switch"]:
-            run("clap-validator " + b.name, '"%s" validate "%s"' % (cv, b)); continue
+            run("clap-validator " + b.name, '"%s" validate "%s"' % (cv, b), CLAP_VALIDATOR_TIMEOUT, "CLAP_VALIDATOR_TIMEOUT"); continue
         # Its only parameter is one on/off switch: the validator's two value tests can't move it (see LONE_SWITCH_TESTS);
         # every other test runs, and clap-probe does those two tests' job.
         run("clap-validator " + b.name + ", value tests by clap-probe",
-            '"%s" validate -x "%s" "%s"' % (cv, LONE_SWITCH_TESTS, b))
-        if pr.returncode: fails += 1; print("FAIL clap-probe %s: %s" % (b.name, "; ".join(probe["failures"]) or "exit %d" % pr.returncode))
+            '"%s" validate -x "%s" "%s"' % (cv, LONE_SWITCH_TESTS, b), CLAP_VALIDATOR_TIMEOUT, "CLAP_VALIDATOR_TIMEOUT")
+        if prc: fails += 1; print("FAIL clap-probe %s: %s" % (b.name, "; ".join(probe["failures"]) or "exit %d" % prc))
         else: print("PASS clap-probe %s: its one on/off parameter takes a value through flush and process, with and without the cookie" % b.name)
     for b in found.get("vst3", []):
-        if pv: run("pluginval " + b.name, '"%s" --strictness-level 10 --validate-in-process --validate "%s"' % (pv, b))
+        if pv: run("pluginval " + b.name, '"%s" --strictness-level 10 --validate-in-process --validate "%s"' % (pv, b), PLUGINVAL_TIMEOUT, "PLUGINVAL_TIMEOUT")
         else: fails += 1; print("FAIL pluginval: not installed — gsdf kit tools")
     if platform.system() == "Darwin":
         for b in found.get("component", []):
@@ -1997,8 +2276,11 @@ def cmd_kit_validate(pl, k, info):
             if dst.resolve() != b.resolve():
                 if dst.exists() or dst.is_symlink(): shutil.rmtree(dst) if dst.is_dir() and not dst.is_symlink() else dst.unlink()
                 dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(b, dst)
-            subprocess.run(["killall", "-9", "AudioComponentRegistrar"], capture_output=True)
-            run("auval " + b.name, "auval -v %s %s %s" % (t, st, mf))
+            run_limited(["killall", "-9", "AudioComponentRegistrar"], TOOL_QUERY_TIMEOUT)
+            run("auval " + b.name, "auval -v %s %s %s" % (t, st, mf), AUVAL_TIMEOUT, "AUVAL_TIMEOUT")
+    done = [b.name for bs in found.values() for b in bs]
+    print("validate: %d product bundle(s) validated (%s), %d fixture(s) skipped%s" % (
+        len(done), ", ".join(done), len(fixtures), " (%s)" % ", ".join(f.name for f in fixtures) if fixtures else ""))
     cfg = config(pl)
     kit = cfg.get("kit") or {}
     # sdk_version since the GSDF SDK; a project linked before it recorded the Sonore commit as `upstream`
@@ -2145,8 +2427,8 @@ def core_info():
     try: return json.loads(CORE_FILE.read_text())
     except Exception: return {}
 def core_commit(path):
-    r = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else ""
+    rc, rout, _, _ = run_limited(["git", "-C", str(path), "rev-parse", "HEAD"], GIT_TIMEOUT, merge=False)
+    return rout.strip() if rc == 0 else ""
 def cmd_core(a):
     if a.sub == "set":
         d = Path(a.path).expanduser().resolve()
@@ -2342,7 +2624,10 @@ def build_parser():
     add("tryit", "what to try, from the phase's summaries", True)
     v = add("verify", "run every verify step; exit 0 pass, 1 fail, 2 none configured, 3 agent steps pending")
     v.add_argument("phase", nargs="?"); v.add_argument("--plans", action="store_true", help="also run every plan's shell checks")
-    v = add("verify-record", "record an agent verify step's result"); v.add_argument("key"); v.add_argument("result", choices=["pass", "fail"]); v.add_argument("note", nargs="+"); v.add_argument("--phase")
+    v.add_argument("--full", action="store_true", help="the whole suite: every step whatever its paths, milestone-only ones too, and every plan check of the milestone")
+    v = add("verify-record", "record an agent verify step's result"); v.add_argument("key"); v.add_argument("result", choices=["pass", "fail"]); v.add_argument("note", nargs="+"); v.add_argument("--phase"); v.add_argument("--full", action="store_true", help="record for gsdf verify --full")
+    v = add("milestone", "close the finished milestone: runs gsdf verify --full, refuses on a failure, then archives the roadmap and phases")
+    v.add_subparsers(dest="sub", metavar="<sub>", required=True).add_parser("close", help="close it").add_argument("name", nargs="+")
     add("red", "before work: prove a plan's checks fail (e.g. gsdf red 03-02)").add_argument("plan")
     fx = add("fix", "root-cause fix gate: start | done")
     fss = fx.add_subparsers(dest="sub", metavar="<sub>", required=True)
@@ -2387,6 +2672,8 @@ def build_parser():
     return ap
 
 def main(argv):
+    if os.environ.get("GSDF_SELF_LIMIT"):          # a detached gsdf (spawn_detached) stops itself, and what it started
+        _install_handlers(); signal.alarm(int(os.environ.pop("GSDF_SELF_LIMIT")))   # not inherited by what it starts
     ap = build_parser()
     a = ap.parse_args(argv or ["next"])
     if a.version:
@@ -2422,7 +2709,7 @@ def main(argv):
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the
     # long runners (verify, red, rebuild, fix's checks) hold it only around their own writes,
     # so a 25-minute verify no longer stalls `gsdf state` or `gsdf context`.
-    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix") \
+    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix", "milestone") \
         or (c == "plans" and not a.supersede) or (c == "phase" and a.sub == "list") or (c == "iter" and a.sub in ("list", "count")) \
         or (c == "cfg" and not a.value) or (c == "quick" and not a.slug)
     with (nullcontext() if reader else locked(pl)):
@@ -2452,7 +2739,13 @@ def main(argv):
             if a.sub == "log": make_dir(pl, p); return iter_log(p, " ".join(a.text))
             if a.sub == "list": return print("\n".join(iter_lines(p)))
             if a.sub == "count": return print(len(iter_lines(p)))
-        if c == "verify-record": return cmd_verify_record(pl, find(pl, a.phase), a.key, a.result, " ".join(a.note))
+        if c == "milestone": sys.exit(cmd_milestone_close(pl, " ".join(a.name)))
+        if c == "verify-record":
+            if a.full and a.phase: ap.error("--full and --phase are two meanings: pick one")
+            return cmd_verify_record(pl, None if a.full else find(pl, a.phase), a.key, a.result, " ".join(a.note), a.full)
+        if c == "verify" and a.full:
+            if a.phase or a.plans: ap.error("--full is the whole suite: it takes no phase and no --plans")
+            sys.exit(cmd_verify_full(pl)[0])
         p = find(pl, a.phase)
         if c == "plans": return cmd_plans_supersede(pl, p, a.supersede, " ".join(a.why)) if a.supersede else cmd_plans(pl, p)
         if c == "waves": return print(json.dumps(waves(plans_of(p))))

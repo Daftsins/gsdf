@@ -52,6 +52,7 @@ trap 'remove_aus; rm -rf "$W"' EXIT
 STEP=""
 if   ! cmake -G Ninja -S "$SDK" -B "$SDK/build" -DCMAKE_BUILD_TYPE=Release; then STEP=configure
 elif ! cmake --build "$SDK/build"; then STEP=build
+elif ! python3 "$ROOT/tests/checks/check_test_timeouts.py" --build-dir "$SDK/build"; then STEP=timeouts
 elif ! install_aus; then STEP=aus
 # CI=1 as the SDK CI (sdk.yml, GitHub sets CI=true) ran it: cost bounds are measured and printed, not judged
 # (user decision 2026-12-05; this Mac measures 0.78-0.79 for the sdk_tests.cpp phaser bound 0.75).

@@ -119,14 +119,37 @@ def scan_text(label, text, deny, findings, allow=frozenset(), used=None, files=N
                 findings.append(f"{label}:{n}: {name}")
 
 
+# Limit of one git call. Measured on this repo (141 commits) on 2026-12-10, Mac16,8: slowest `git show` of one commit
+# 0.42 s, slowest listing (ls-files, diff, rev-list, log --all) 0.03 s; 6x the slowest = 2.5 s (x6: plugin-kit/framework/
+# sdk/tests/plugins/test_durations.json `rule`) -> the 10 s floor of that rule.
+GIT_TIMEOUT = 10
+
+
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"leakcheck: git {args[0]} stopped at its {GIT_TIMEOUT} s limit (GIT_TIMEOUT) - the scan is incomplete")
+        sys.exit(1)
     return r.returncode, r.stdout
 
 
-def scan_tree(repo, deny, findings, allow=frozenset(), used=None):
-    rc, out = git(repo, "ls-files", "-co", "--exclude-standard", "-z")
-    names = [n for n in out.decode("utf-8", "replace").split("\0") if n] if rc == 0 else []
+def changed_names(repo):
+    """The files the next commit adds or changes: tracked files that differ from HEAD (a deleted one has no content
+    left to scan) and new files git does not ignore. With no commit yet, every file."""
+    rc, out = git(repo, "diff", "-z", "--name-only", "--no-renames", "--relative", "HEAD", "--")
+    if rc != 0:
+        rc, out = git(repo, "ls-files", "-co", "--exclude-standard", "-z")
+        return [n for n in out.decode("utf-8", "replace").split("\0") if n] if rc == 0 else []
+    rc2, new = git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    names = out.decode("utf-8", "replace").split("\0") + (new.decode("utf-8", "replace").split("\0") if rc2 == 0 else [])
+    return sorted({n for n in names if n})
+
+
+def scan_tree(repo, deny, findings, allow=frozenset(), used=None, names=None):
+    if names is None:
+        rc, out = git(repo, "ls-files", "-co", "--exclude-standard", "-z")
+        names = [n for n in out.decode("utf-8", "replace").split("\0") if n] if rc == 0 else []
     count = 0
     for name in names:
         path = os.path.join(repo, name)
@@ -163,6 +186,27 @@ def scan_history(repo, deny, findings, allow=frozenset(), used=None):
         text = patch.decode("utf-8", "replace")
         scan_text(f"commit {rev[:10]}", text, deny, findings, allow, used, patch_files(text))
     return commits
+
+
+def run_changed(repo, allow_file=ALLOW_FILE):
+    """The fast scan: only the changed files, no history. The same patterns, denylist and allow file as run()."""
+    findings = []
+    deny, problem = load_denylist()
+    if problem:
+        print(problem)
+        return 1
+    allow, problems = load_allow(allow_file)
+    if problems:
+        print("\n".join(problems))
+        return 1
+    if deny is None:
+        print(NOT_CHECKED)
+        deny = []
+    files = scan_tree(repo, deny, findings, allow, set(), changed_names(repo))
+    for f in sorted(set(findings)):
+        print(f)
+    print(f"leakcheck: scanned {files} changed files, no history, {len(deny)} denylist entries")
+    return 1 if findings else 0
 
 
 def run(repo, allow_file=ALLOW_FILE):
@@ -202,13 +246,13 @@ def self_test():
         subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
                        check=True, capture_output=True)
 
-    def child(repo, env_deny, allow=None):
+    def child(repo, env_deny, allow=None, changed=False):
         env = dict(os.environ)
         env.pop("GSDF_DENYLIST", None)
         if env_deny:
             env["GSDF_DENYLIST"] = env_deny
         extra = ["--allow", allow] if allow else ["--allow", os.path.join(repo, "no-allow-list")]
-        return subprocess.run([sys.executable, me, "--repo", repo, *extra], env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, me, "--repo", repo, *extra, *(["--changed"] if changed else [])], env=env, capture_output=True, text=True)
 
     with tempfile.TemporaryDirectory() as t:
         deny = os.path.join(t, "deny.txt")
@@ -280,12 +324,38 @@ def self_test():
             f.write("ex.txt | denylist entry #1 | " + "0" * 16 + "\n")
         o6 = child(r3, None, allow)
         word_not_allowable = o6.returncode == 1 and "malformed allow entry" in o6.stdout
+        # --changed: a planted key in an untracked file is reported; a key only in history, or a clean change, passes.
+        r4 = os.path.join(t, "r4")
+        os.makedirs(r4)
+        sh(r4, "init", "-q")
+        with open(os.path.join(r4, "old.txt"), "w") as f:
+            f.write("AK" + "IA" + "Y" * 16 + "\n")
+        sh(r4, "add", "old.txt")
+        sh(r4, "commit", "-q", "-m", "a key in history")
+        sh(r4, "rm", "-q", "old.txt")
+        sh(r4, "commit", "-q", "-m", "gone")
+        with open(os.path.join(r4, "fine.txt"), "w") as f:
+            f.write("nothing private\n")
+        c_clean = child(r4, None, changed=True)
+        changed_clean_ok = c_clean.returncode == 0 and "scanned 1 changed files" in c_clean.stdout
+        with open(os.path.join(r4, "k.txt"), "w") as f:
+            f.write("AK" + "IA" + "Z" * 16 + "\n")
+        c_key = child(r4, None, changed=True)
+        changed_hit = c_key.returncode == 1 and "k.txt:1: AWS access key id" in c_key.stdout
+        with open(os.path.join(r4, "fine.txt"), "w") as f:
+            f.write("a line with " + word + "\n")
+        c_word = child(r4, deny, changed=True)
+        changed_word = c_word.returncode == 1 and "fine.txt:1: denylist entry #1" in c_word.stdout
+        full_sees_history = child(r4, None).returncode == 1
+        print(f"self-test changed: untracked key={changed_hit} changed word={changed_word} clean change passes={changed_clean_ok} "
+              f"history-only key not in the fast scan={full_sees_history}")
         print(f"self-test: history hit={hist_hit} tree key={tree_hit} tree word={word_hit} binary hit={bin_hit} "
               f"unset still catches a key={unset_ok} clean passes={clean_ok} unset on a clean repo passes={unset_clean_ok} "
               f"unreadable list fails={missing_fails} allowed line passes={allowed_ok} changed line fails={changed_fails} "
               f"private word not allowable={word_not_allowable} stale entry fails={stale_fails}")
         ok = (hist_hit and tree_hit and word_hit and bin_hit and unset_ok and clean_ok and unset_clean_ok
-              and missing_fails and allowed_ok and changed_fails and word_not_allowable and stale_fails)
+              and missing_fails and allowed_ok and changed_fails and word_not_allowable and stale_fails
+              and changed_hit and changed_word and changed_clean_ok and full_sees_history)
         return 0 if ok else 1
 
 
@@ -293,11 +363,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--changed", action="store_true", help="scan only the files the next commit adds or changes; no history")
     ap.add_argument("--allow", default=ALLOW_FILE)
     a = ap.parse_args()
     if a.self_test:
         return self_test()
-    return run(os.path.abspath(a.repo), a.allow)
+    return (run_changed if a.changed else run)(os.path.abspath(a.repo), a.allow)
 
 
 if __name__ == "__main__":

@@ -10,12 +10,13 @@ same parser before the command returns.
 .planning/
   PROJECT.md  REQUIREMENTS.md (optional)  ROADMAP.md  STATE.md (human notes only)
   config.json         settings, verify steps, preset, protected files
-  state.json          machine state, written only by gsdf: {"active": "<id>", "mode": "...", "since": "..."}
+  state.json          machine state, written only by gsdf: {"active": "<id>", "mode": "...", "since": "...", "full_suite": {...}}
+  FULL-VERIFY.json    agent records of `gsdf verify --full`, each with the commit it was made at
   protected.lock      sha256 of protected files (never-loosen gate)
   phases/<id>-<slug>/ <id>-CONTEXT.md  <id>-RESEARCH.md  <id>-<pp>-PLAN.md  <id>-<pp>-SUMMARY.md
                       <id>-ITERATIONS.md  <id>-SKIPPED.md  <id>-RED.json  <id>-VERIFY.json
   quick/NNN-<slug>/
-  milestones/<name>/  archived roadmap + phases; never read by routing
+  milestones/<name>/  archived roadmap + phases (`gsdf milestone close`); never read by routing
   logs/               full verify/rebuild output (gitignored)
 ```
 
@@ -94,14 +95,29 @@ moves the pointer to the next open phase in ROADMAP order, mode idle), `gsdf pha
 ## 7. Verify (owner: `verify_steps`)
 
 `config.verify` is an ordered map; every key is accounted for, in order:
-- string or `{"run": "..."}` → shell, cwd = project root, stdin /dev/null, timeout
-  (`verify_timeout`, default 900 s). Output: `PASS <key> (Ns)` or `FAIL <key> (exit N)` +
-  error lines + last 30 lines; full output in `logs/verify-<key>.log`.
+- string or `{"run": "..."}` → shell, cwd = project root, stdin /dev/null, one time limit per step:
+  `verify_timeout` (`gsdf cfg verify_timeout`; its default is measured from the slowest step). Over
+  the limit the whole process group gets SIGTERM, then SIGKILL after 10 s, and the step FAILs as
+  stopped. Output: `PASS <key> (Ns)` or `FAIL <key> (exit N)` + error lines + last 30 lines; full
+  output in `logs/verify-<key>.log`.
 - `{"agent": "<what to check>"}` → listed as an agent step; Claude performs it and records
-  `gsdf verify record <key> pass|fail "<note>"` (stored in `<id>-VERIFY.json`).
+  `gsdf verify-record <key> pass|fail "<note>"` (stored in `<id>-VERIFY.json`).
 - `{"skip": "<reason>"}` → printed as `SKIP <key>: <reason>`.
+- Two optional keys, set with `gsdf cfg verify.<step>.paths <path>...` and
+  `gsdf cfg verify.<step>.milestone on|off`: `paths` (a folder ends in `/`; a file or glob otherwise)
+  lists what the step covers; `milestone` (also for an agent step) makes it run only in the full suite.
+- Selection: `gsdf verify N` runs a step unless `milestone` is on or no changed file (git diff to
+  HEAD, plus new files) is under its `paths`. A step with no `paths` always runs. Each step not run
+  is printed `SKIP <key>` and skipped with its reason; the last line counts ran and skipped.
+  With no git history every step runs. Plan checks always run under `--plans`.
 Exit: 0 all pass, 1 any fail, 3 agent steps unrecorded, 2 nothing configured.
 `--plans` also runs every non-superseded plan's shell verifies.
+`gsdf verify --full` (no phase, no `--plans`) ignores `paths` and `milestone` and runs every step and every
+plan check of every roadmap phase. Its agent steps are recorded with `gsdf verify-record <key>
+pass|fail "<note>" --full` in `FULL-VERIFY.json` and count only at the commit they were made at. A pass sets
+`full_suite` in `state.json` (`gsdf state` shows it). `gsdf milestone close "<name>"` runs it first,
+refuses on a failure (exit 1) or a pending agent step (exit 3), and only then moves ROADMAP.md and
+the phases into `milestones/<name>/`.
 Protected files changed without `gsdf protect accept` → FAIL.
 
 ## 8. Root-cause gates (D6)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GSDF 2.0 core tests. Each test covers a CLASS of bug from the 1.x log, not one example.
 Run: python3 -m unittest tests/test_core.py   (GSDF_CORPUS=<dir> adds the real-plan corpus test)"""
-import importlib.machinery, importlib.util, io, json, os, random, re, shlex, shutil, subprocess, sys, tempfile, unittest
+import importlib.machinery, importlib.util, io, json, os, random, re, shlex, shutil, signal, subprocess, sys, tempfile, time, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -340,6 +340,155 @@ class Verify(unittest.TestCase):
             t.cli("protect", "accept", "user agreed the old limit was measured wrong")
             self.assertEqual(t.cli("verify", "01")[0], 0)
         finally: t.cleanup()
+
+
+class Limits(unittest.TestCase):
+    """REQ-51: a step's time limit stops the step AND everything it started, in every shape a
+    command can start work. Before run_limited, subprocess.run killed only the shell and then
+    waited without a limit for a grandchild holding the output pipe (a 900 s limit ran 4614 s)."""
+    LIMIT = 2
+    # Time `python3 bin/gsdf verify 01` takes for a step `true`: slowest of 10 runs on this Mac,
+    # 2026-12-10, was 0.072 s; x5 (the margin rule in bin/gsdf) = 0.36 s, rounded up to a second.
+    SPAWN_SLACK_S = 1
+    UNIT = "sh unit.sh"        # records its pid in ./pids, then becomes `sleep 30` (exec keeps the pid)
+
+    def tree(self, config):
+        t = Tree(order=["01"])
+        g.write(t.root / "unit.sh", "echo $$ >> pids\nexec sleep 30\n")
+        g.save_config(t.pl, config)
+        return t
+
+    def alive(self, pids):
+        out = []
+        for pid in pids:
+            try: os.kill(pid, 0); out.append(pid)
+            except ProcessLookupError: pass
+            except PermissionError: out.append(pid)
+        return out
+
+    def leftovers(self, roots):
+        pids = []
+        for r in roots:
+            f = r / "pids"
+            if f.exists(): pids += [int(x) for x in f.read_text().split()]
+        for _ in range(20):                      # launchd reaps orphans; give it up to 1 s
+            left = self.alive(pids)
+            if not left: break
+            time.sleep(0.05)
+        for pid in left: os.kill(pid, signal.SIGKILL)
+        return pids, left
+
+    def run_case(self, step, plan_check=None, red=False, ignores_term=False, extra_roots=()):
+        t = self.tree({"verify": {} if plan_check else {"hang": step}, "verify_timeout": self.LIMIT})
+        try:
+            if plan_check:
+                t.plan("01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("test -f src/01_01.txt", plan_check))
+            args = ("red", "01-01") if red else (("verify", "01", "--plans") if plan_check else ("verify", "01"))
+            t0 = time.monotonic(); code, out = t.cli(*args); secs = time.monotonic() - t0
+            self.assertLess(secs, self.LIMIT + g.STOP_GRACE_S + self.SPAWN_SLACK_S, "took %.1f s; output:\n%s" % (secs, out))
+            if not ignores_term: self.assertLess(secs, self.LIMIT + 3, "SIGTERM should have ended it: %.1f s" % secs)
+            pids, left = self.leftovers((t.root, *extra_roots))
+            self.assertTrue(pids, "the unit never started")
+            self.assertEqual(left, [], "still running after the limit: %s" % left)
+            self.assertNotIn("done", [l.strip() for l in out.splitlines()])
+            return code, out
+        finally: t.cleanup()
+
+    def named(self, code, out, what="hang"):
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL %s: stopped at its %d s limit (verify_timeout)" % (what, self.LIMIT), out)
+
+    def test_direct_child(self): self.named(*self.run_case("%s; echo done" % self.UNIT))
+    def test_background_child_holding_the_pipe(self):
+        self.named(*self.run_case("(%s; echo done) & echo started" % self.UNIT))
+    def test_background_child_detached_from_the_pipe(self):
+        # the shell exits 0 at once: the step passes, but the leftover must still be gone
+        t = self.tree({"verify": {"hang": "(%s; echo done) >/dev/null 2>&1 & while [ ! -s pids ]; do sleep 0.05; done; echo started" % self.UNIT}, "verify_timeout": self.LIMIT})
+        try:
+            t0 = time.monotonic(); code, out = t.cli("verify", "01"); secs = time.monotonic() - t0
+            self.assertLess(secs, self.LIMIT + self.SPAWN_SLACK_S, out)
+            pids, left = self.leftovers((t.root,))
+            self.assertTrue(pids, "the unit never started")
+            self.assertEqual(left, [], "detached leftover survived the step: %s" % left)
+        finally: t.cleanup()
+    def test_grandchild_through_a_nested_shell(self):
+        self.named(*self.run_case("""bash -c 'bash -c "%s; echo done"'""" % self.UNIT))
+    def test_child_ignoring_sigterm(self):
+        self.named(*self.run_case('trap "" TERM; %s; echo done' % self.UNIT, ignores_term=True))
+    def test_plan_check_under_verify_plans(self):
+        code, out = self.run_case(None, plan_check="%s; echo done" % self.UNIT)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL plan 01: stopped at its %d s limit (verify_timeout)" % self.LIMIT, out)
+        self.assertIn("sh unit.sh", out)
+    def test_red_check(self):
+        code, out = self.run_case(None, plan_check="%s; echo done" % self.UNIT, red=True)
+        self.assertIn("stopped at its %d s limit" % self.LIMIT, out)
+    def test_nested_gsdf_is_stopped_with_its_children(self):
+        inner = self.tree({"verify": {"unit": self.UNIT}, "verify_timeout": 60})
+        try:
+            step = "cd %s && %s %s verify 01" % (shlex.quote(str(inner.root)), shlex.quote(sys.executable), shlex.quote(str(BIN)))
+            self.named(*self.run_case(step, extra_roots=(inner.root,)))
+        finally: inner.cleanup()
+
+
+class NoUnlimitedCalls(unittest.TestCase):
+    """REQ-52: every subprocess call in bin/gsdf has a time limit whose number has a source."""
+    LAUNCHERS = {"run_limited": 1, "spawn_detached": 1, "run_quiet": 3}      # name -> position of its timeout argument
+
+    def problems(self, src):
+        import ast
+        tree = ast.parse(src); lines = src.splitlines()
+        constants = {}                      # UPPER_CASE *_TIMEOUT[_S] names assigned at module level with a # comment
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                nm = n.targets[0].id
+                if re.fullmatch(r"[A-Z][A-Z0-9_]*_TIMEOUT(_S)?", nm) and "#" in lines[n.lineno - 1]: constants[nm] = n.lineno
+        # a constant may take its comment from the comment block directly above its assignment
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) \
+               and re.fullmatch(r"[A-Z][A-Z0-9_]*_TIMEOUT(_S)?", n.targets[0].id) and n.targets[0].id not in constants \
+               and n.lineno > 1 and lines[n.lineno - 2].lstrip().startswith("#"): constants[n.targets[0].id] = n.lineno
+        bad = []
+        def visit(node, fn_params, in_runner):
+            for ch in ast.iter_child_nodes(node):
+                p, r = fn_params, in_runner
+                if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    p = {a.arg for a in ch.args.args + ch.args.kwonlyargs}; r = in_runner or ch.name in ("run_limited", "spawn_detached")
+                if isinstance(ch, ast.Call): check(ch, p, r)
+                visit(ch, p, r)
+        def dotted(f):
+            parts = []
+            while isinstance(f, ast.Attribute): parts.append(f.attr); f = f.value
+            if isinstance(f, ast.Name): parts.append(f.id)
+            return ".".join(reversed(parts))
+        def check(c, params, in_runner):
+            name = dotted(c.func)
+            if (name.startswith("subprocess.") and name not in ("subprocess.TimeoutExpired", "subprocess.SubprocessError")) \
+               or re.fullmatch(r"os\.(system|popen|exec\w*|spawn\w*)", name):
+                if not in_runner and not name.startswith("subprocess.PIPE"): bad.append("bin/gsdf:%d: %s(...) outside run_limited/spawn_detached" % (c.lineno, name))
+                return
+            pos = self.LAUNCHERS.get(name)
+            if pos is None: return
+            t = next((k.value for k in c.keywords if k.arg == "timeout"), c.args[pos] if len(c.args) > pos else None)
+            if t is None: bad.append("bin/gsdf:%d: %s(...) has no timeout" % (c.lineno, name)); return
+            if isinstance(t, ast.Name) and (t.id in constants or t.id in params and t.id == "timeout"): return
+            if isinstance(t, ast.Call) and dotted(t.func) == "setting" and len(t.args) == 2 \
+               and isinstance(t.args[1], ast.Constant) and str(t.args[1].value).endswith("_timeout"): return
+            bad.append("bin/gsdf:%d: %s(...) timeout %s is not a commented *_TIMEOUT constant, a *_timeout setting or a pass-through parameter" % (c.lineno, name, ast.unparse(t)))
+        visit(tree, set(), False)
+        return bad
+
+    def test_every_subprocess_call_has_a_time_limit(self):
+        bad = self.problems(BIN.read_text())
+        self.assertEqual(bad, [], "calls without a sourced limit:\n" + "\n".join(bad))
+
+    def test_the_check_can_fail(self):
+        """Rule 8: the check names a call with no limit, a bare subprocess call, and a limit with no source."""
+        src = ("import subprocess\nA_TIMEOUT = 5\nB_TIMEOUT = 5  # measured\n"
+               "def run_limited(a, timeout): subprocess.Popen(a)\n"
+               "def f(x):\n    subprocess.run(x)\n    run_limited(x)\n    run_limited(x, A_TIMEOUT)\n    run_limited(x, 30)\n    run_limited(x, B_TIMEOUT)\n")
+        bad = self.problems(src)
+        self.assertEqual(sorted(int(b.split(":")[1]) for b in bad), [6, 7, 8, 9], bad)
 
 
 class Gates(unittest.TestCase):
@@ -1102,6 +1251,280 @@ class Kit(unittest.TestCase):
         self.assertEqual(hits, [], "Sonore/Sonorie names left in: %s" % hits[:5])
         self.assertIn("Sonorie", (fw / "NOTICE").read_text())
         self.assertFalse((fw / "sdk" / "include" / "sonore").exists())
+
+
+GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+def git_in(root, *args):
+    return subprocess.run(["git", *GIT_ID, *args], cwd=root, capture_output=True, text=True, check=True).stdout
+
+
+class StepPaths(unittest.TestCase):
+    """REQ-54/56: a step declares the paths it covers and whether it is milestone-only; verify runs the steps
+    the change touches, every plan check, and names each skipped step with its reason."""
+    def repo(self, steps, files=("bin/x", "plugin-kit/y", "a b/c.txt", "src/01_01.txt"), commit=True):
+        t = Tree(order=["01"])
+        for f in files: g.write(t.root / f, "one\n")
+        g.save_config(t.pl, {"verify": steps})
+        if commit:
+            git_in(t.root, "init", "-q"); git_in(t.root, "add", "-A"); git_in(t.root, "commit", "-q", "-m", "first")
+        return t
+
+    def test_cfg_sets_paths_and_milestone(self):
+        t = self.repo({"a": "true"}, commit=False)
+        try:
+            self.assertEqual(t.cli("cfg", "verify.a.paths", "bin/", "tests/test_core.py")[0], 0)
+            self.assertEqual(g.config(t.pl)["verify"]["a"], {"run": "true", "paths": ["bin/", "tests/test_core.py"]})
+            t.cli("cfg", "verify.a", "echo new")
+            self.assertEqual(g.config(t.pl)["verify"]["a"], {"run": "echo new", "paths": ["bin/", "tests/test_core.py"]}, "a new command keeps the paths")
+            t.cli("cfg", "verify.a.milestone", "on")
+            self.assertEqual(g.config(t.pl)["verify"]["a"]["milestone"], True)
+            before = (t.pl / "config.json").read_bytes()
+            code, out = t.cli("cfg", "verify.a.paths"); self.assertEqual(out.splitlines(), ["bin/", "tests/test_core.py"])
+            code, out = t.cli("cfg", "verify"); self.assertIn("paths: bin/, tests/test_core.py", out); self.assertIn("milestone-only", out)
+            self.assertIn("on", t.cli("cfg", "verify.a.milestone")[1])
+            self.assertEqual((t.pl / "config.json").read_bytes(), before, "a read never writes the config")
+            t.cli("cfg", "verify.a.milestone", "off"); self.assertNotIn("milestone", g.config(t.pl)["verify"]["a"])
+            t.cli("cfg", "verify.a.paths", "remove"); self.assertEqual(g.config(t.pl)["verify"]["a"], "echo new")
+            self.assertNotEqual(t.cli("cfg", "verify.a.milestone", "maybe")[0], 0)
+            self.assertNotEqual(t.cli("cfg", "verify.nope.paths", "x")[0], 0)
+        finally: t.cleanup()
+
+    def run_verify(self, t, *extra):
+        return t.cli("verify", "01", *extra)
+
+    def steps(self):
+        return {"cli": {"run": "true", "paths": ["bin/"]}, "kit": {"run": "true", "paths": ["plugin-kit/"]},
+                "all": "true", "full": {"run": "true", "milestone": True},
+                "glob": {"run": "true", "paths": ["bin/*"]}, "spaced": {"run": "true", "paths": ["a b/"]}}
+
+    def test_selection_by_changed_files(self):
+        t = self.repo(self.steps())
+        try:
+            g.write(t.root / "bin/x", "two\n")                    # modified, tracked
+            code, out = self.run_verify(t)
+            self.assertEqual(code, 0, out)
+            for k in ("PASS cli", "PASS all", "PASS glob"): self.assertIn(k, out)
+            self.assertIn("SKIP kit: no changed file under plugin-kit/", out)
+            self.assertIn("SKIP spaced: no changed file under a b/", out)
+            self.assertIn("SKIP full: milestone-only — runs in gsdf verify --full", out)
+            self.assertIn("verify 01: ran 3 (3 passed, 0 failed), skipped 3 (2 by paths, 1 milestone-only)", out)
+            self.assertLess(out.index("verify 01: ran"), out.index("verify 01: all steps pass"))
+        finally: t.cleanup()
+
+    def test_untracked_deleted_renamed_and_spaced_paths_count(self):
+        for what in ("untracked", "deleted", "renamed new name", "renamed old name", "spaced"):
+            t = self.repo(self.steps())
+            try:
+                if what == "untracked": g.write(t.root / "plugin-kit/new.txt", "n\n"); want = "kit"
+                elif what == "deleted": (t.root / "plugin-kit/y").unlink(); want = "kit"
+                elif what == "renamed new name": git_in(t.root, "mv", "bin/x", "plugin-kit/x"); want = "kit"
+                elif what == "renamed old name": git_in(t.root, "mv", "bin/x", "plugin-kit/x"); want = "cli"
+                else: g.write(t.root / "a b/c.txt", "two\n"); want = "spaced"
+                out = self.run_verify(t)[1]
+                self.assertIn("PASS " + want, out, "%s\n%s" % (what, out))
+            finally: t.cleanup()
+
+    def test_a_failed_step_blocks_beside_skipped_ones_and_plans_run_whatever_the_paths_say(self):
+        s = self.steps(); s["cli"] = {"run": "false", "paths": ["bin/"]}
+        t = self.repo(s)
+        try:
+            g.write(t.root / "bin/x", "two\n")
+            code, out = self.run_verify(t)
+            self.assertEqual(code, 1); self.assertIn("FAIL cli", out); self.assertIn("SKIP kit", out)
+            self.assertIn("ran 3 (2 passed, 1 failed), skipped 3", out)
+            s["cli"] = {"run": "true", "paths": ["nothing/"]}; g.save_config(t.pl, {"verify": s})
+            t.plan("01")
+            code, out = self.run_verify(t, "--plans")
+            self.assertIn("SKIP cli: no changed file under nothing/", out)
+            self.assertIn("PASS plan 01: test -f src/01_01.txt", out)
+            g.save_config(t.pl, {"verify": {"cli": {"run": "true", "paths": ["nothing/"]}}})
+            (t.root / "src/01_01.txt").unlink()
+            code, out = self.run_verify(t, "--plans")
+            self.assertEqual(code, 1); self.assertIn("FAIL plan 01", out)
+        finally: t.cleanup()
+
+    def test_without_git_or_a_commit_every_step_runs_and_says_why(self):
+        t = self.repo(self.steps(), commit=False)
+        try:
+            out = self.run_verify(t)[1]
+            self.assertIn("every step runs: not a git repository", out); self.assertIn("PASS kit", out); self.assertIn("PASS spaced", out)
+            self.assertIn("SKIP full: milestone-only", out)
+            git_in(t.root, "init", "-q")
+            out = self.run_verify(t)[1]
+            self.assertIn("every step runs: no commit yet", out); self.assertIn("PASS kit", out)
+        finally: t.cleanup()
+
+    def test_step_matches_forms(self):
+        ch = {"bin/gsdf", "a b/c.txt", "tests/test_core.py"}
+        for paths, want in [(["bin/"], True), (["bin"], False), (["bin/gsdf"], True), (["tests/*.py"], True), (["plugin-kit/"], False),
+                            (["a b/"], True), (["bi/"], False), (["nothing", "tests/test_core.py"], True)]:
+            self.assertEqual(g.step_matches(paths, ch), want, paths)
+
+    def test_gsdf_steps_for_a_cli_only_change(self):
+        verify = json.loads((ROOT / ".planning" / "config.json").read_text())["verify"]
+        skipped = {k: g.step_skip(s, {"bin/gsdf"}) for k, s in verify.items()}
+        self.assertIsNone(skipped["test"]); self.assertIsNone(skipped["leaks_changed"])
+        for k in ("plugins", "validate", "sdk"):
+            self.assertEqual(skipped[k][0], "paths", k); self.assertTrue(skipped[k][1].startswith("no changed file under "), skipped[k])
+        self.assertEqual(skipped["leaks"][0], "milestone")
+        self.assertEqual(g.step_skip(verify["kit"], {"bin/gsdf"}), None, "kit calls bin/gsdf, so a CLI change runs it")
+
+
+class ProductBundles(unittest.TestCase):
+    """REQ-55 / bug 7f6b: kit validate and kit install take the bundles the build declared, name every fixture."""
+    def build(self):
+        t = Tree(order=["01"]); b = t.root / "build"
+        for n in ("A.clap", "A.vst3", "Fix.clap"): (b / n).mkdir(parents=True)
+        (b / "CMakeFiles" / "Junk.clap").mkdir(parents=True)
+        return t, b
+
+    def manifest(self, b, names=("A.clap", "A.vst3")):
+        ext = {"clap": "clap", "vst3": "vst3"}
+        g.write(b / "gsdf-products-Release.json", json.dumps({"format": 1, "products": [
+            {"plugin": "A", "target": n, "format": n.rsplit(".", 1)[1], "path": str((b / n).resolve())} for n in names]}))
+
+    def validate(self, t):
+        calls = []
+        def fake_run_quiet(cmd, root, log, timeout): calls.append(cmd); return 0, "ok", 1, False
+        saved = (g.tool_path, g.run_quiet, g.run_clap_probe)
+        g.tool_path = lambda name: Path("/bin/" + name)
+        g.run_quiet = fake_run_quiet
+        g.run_clap_probe = lambda b: (0, {"lone_switch": False, "failures": []}, False, "")
+        buf = io.StringIO()
+        try:
+            with redirect_stdout(buf): rc = g.cmd_kit_validate(t.pl, ROOT / "plugin-kit", {"version": "x"})
+        finally: g.tool_path, g.run_quiet, g.run_clap_probe = saved
+        return rc, buf.getvalue(), calls
+
+    def test_validate_takes_only_the_products_and_names_fixtures(self):
+        t, b = self.build()
+        try:
+            self.manifest(b)
+            rc, out, calls = self.validate(t)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(len(calls), 2, calls); self.assertTrue(all("Fix.clap" not in c and "Junk" not in c for c in calls))
+            self.assertIn("SKIP fixture Fix.clap: not a product (not in build/gsdf-products-Release.json)", out)
+            self.assertIn("validate: 2 product bundle(s) validated (A.clap, A.vst3), 1 fixture(s) skipped (Fix.clap)", out)
+        finally: t.cleanup()
+
+    def test_no_manifest_is_a_failure_never_every_bundle(self):
+        t, b = self.build()
+        try:
+            rc, out, calls = self.validate(t)
+            self.assertEqual(rc, 1); self.assertEqual(calls, [])
+            self.assertIn("FAIL validate: build/ declares no products (no build/gsdf-products-*.json) — reconfigure the build with GSDF SDK 3.1.0 or later", out)
+        finally: t.cleanup()
+
+    def test_install_copies_only_the_products(self):
+        t, b = self.build()
+        try:
+            self.manifest(b)
+            dest = t.root / "dest"; saved = g.install_destinations
+            g.install_destinations = lambda: {"clap": str(dest / "clap"), "vst3": str(dest / "vst3")}
+            buf = io.StringIO()
+            try:
+                with redirect_stdout(buf): n = g.kit_install(t.root)
+            finally: g.install_destinations = saved
+            self.assertEqual(n, 2)
+            self.assertEqual(sorted(p.name for p in dest.rglob("*") if p.suffix in (".clap", ".vst3")), ["A.clap", "A.vst3"])
+            self.assertIn("SKIP fixture Fix.clap: not a product", buf.getvalue())
+            (b / "gsdf-products-Release.json").unlink()
+            g.install_destinations = lambda: {"clap": str(dest / "clap")}
+            try:
+                with self.assertRaises(g.GsdfError) as e: g.kit_install(t.root)
+            finally: g.install_destinations = saved
+            self.assertIn("declares no products", str(e.exception))
+        finally: t.cleanup()
+
+
+class FullSuite(unittest.TestCase):
+    """REQ-55/57: `gsdf verify --full` runs every step and every plan check of the milestone and records when it
+    passed; `gsdf milestone close` runs it first and archives only on a pass."""
+    def repo(self, steps, track=True, ids=("01", "02")):
+        t = Tree(order=list(ids))
+        for i in ids:
+            p = g.PhaseId(i); t.plan(i); t.summary(i); t.approve(i); g.write(t.root / "src" / ("%s_01.txt" % p), "x\n")
+        g.save_config(t.pl, {"verify": steps})
+        git_in(t.root, "init", "-q")
+        if track: git_in(t.root, "add", "-A")
+        else: g.write(t.root / ".gitignore", ".planning/\n"); git_in(t.root, "add", ".gitignore", "src")
+        git_in(t.root, "commit", "-q", "-m", "first")
+        return t
+
+    STEPS = {"nomatch": {"run": "touch ran_nomatch", "paths": ["nothing/"]}, "only": {"run": "touch ran_only", "milestone": True},
+             "plain": "touch ran_plain"}
+
+    def test_full_runs_everything(self):
+        t = self.repo(self.STEPS)
+        try:
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 0, out)
+            for m in ("nomatch", "only", "plain"): self.assertTrue((t.root / ("ran_" + m)).exists(), m)
+            self.assertIn("PASS plan 01-01", out); self.assertIn("PASS plan 02-01", out); self.assertNotIn("SKIP", out)
+            self.assertNotEqual(t.cli("verify", "--full", "01")[0], 0); self.assertNotEqual(t.cli("verify", "--full", "--plans")[0], 0)
+        finally: t.cleanup()
+
+    def test_full_fails_on_a_plan_check_and_the_protected_file(self):
+        t = self.repo({"plain": "true"})
+        try:
+            (t.root / "src" / "02_01.txt").unlink()
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("FAIL plan 02-01", out)
+            self.assertIn("not passed yet", t.cli("state")[1], "a failing run records nothing")
+            g.write(t.root / "src" / "02_01.txt", "x\n"); g.write(t.root / "th.json", "1")
+            g.save_config(t.pl, {"verify": {"plain": "true"}, "protected": ["th.json"]}); t.cli("protect", "lock"); g.write(t.root / "th.json", "2")
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("protected file changed", out)
+        finally: t.cleanup()
+
+    def agent_steps(self):
+        return {"plain": "true", "listen": {"agent": "listen in a DAW", "milestone": True}}
+
+    def test_agent_step_records_per_commit(self):
+        t = self.repo(self.agent_steps())
+        try:
+            code, out = t.cli("verify", "01"); self.assertEqual(code, 0, out); self.assertIn("SKIP listen: milestone-only", out)
+            code, out = t.cli("verify", "--full"); self.assertEqual(code, 3); self.assertIn("AGENT listen", out)
+            self.assertIn("--full", out); self.assertNotEqual(t.cli("verify-record", "listen", "pass", "x", "--full", "--phase", "01")[0], 0)
+            self.assertEqual(t.cli("verify-record", "listen", "fail", "a click", "--full")[0], 0)
+            self.assertEqual(t.cli("verify", "--full")[0], 1, "a failed agent record fails the run")
+            t.cli("verify-record", "listen", "pass", "clean", "--full")
+            rec = json.loads((t.pl / "FULL-VERIFY.json").read_text())["listen"]
+            self.assertEqual(set(rec), {"result", "note", "at", "commit"}); self.assertEqual(rec["commit"], git_in(t.root, "rev-parse", "HEAD").strip())
+            self.assertEqual(t.cli("verify", "--full")[0], 0)
+            fs = g.mstate(t.pl)["full_suite"]; self.assertEqual(fs["commit"], rec["commit"])
+            self.assertIn("full suite: last passed %s at %s" % (fs["passed"], fs["commit"][:7]), t.cli("state")[1])
+            g.write(t.root / "src" / "new.txt", "y"); git_in(t.root, "add", "-A"); git_in(t.root, "commit", "-q", "-m", "later")
+            self.assertEqual(t.cli("verify", "--full")[0], 3, "a record counts only at the commit it was made at")
+        finally: t.cleanup()
+
+    def test_close_refuses_then_archives(self):
+        for track in (True, False):
+            t = self.repo({"plain": "true", "listen": {"agent": "listen in a DAW", "milestone": True}}, track=track)
+            try:
+                code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 3, out)
+                self.assertIn('not closed: record listen first: gsdf verify-record listen pass|fail "<what you saw>" --full', out)
+                self.assertTrue((t.pl / "ROADMAP.md").exists()); self.assertFalse((t.pl / "milestones").exists())
+                t.cli("verify-record", "listen", "pass", "clean", "--full")
+                cfg = g.config(t.pl); cfg["verify"]["plain"] = "false"; g.save_config(t.pl, cfg)
+                code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 1); self.assertIn("not closed: the full suite failed (plain)", out)
+                self.assertTrue((t.pl / "ROADMAP.md").exists()); self.assertEqual(len(list((t.pl / "phases").iterdir())), 2)
+                cfg["verify"]["plain"] = "true"; g.save_config(t.pl, cfg)
+                (t.pl / "milestones" / "v1-fast").mkdir(parents=True)
+                self.assertNotEqual(t.cli("milestone", "close", "v1 fast")[0], 0); self.assertTrue((t.pl / "ROADMAP.md").exists())
+                (t.pl / "milestones" / "v1-fast").rmdir()
+                code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 0, out)
+                m = t.pl / "milestones" / "v1-fast"
+                self.assertTrue((m / "ROADMAP.md").exists()); self.assertFalse((t.pl / "ROADMAP.md").exists())
+                self.assertEqual(sorted(x.name for x in m.iterdir() if x.is_dir()), ["01-phase-01", "02-phase-02"]); self.assertEqual(list((t.pl / "phases").iterdir()), [])
+                self.assertEqual(g.mstate(t.pl)["active"], ""); self.assertEqual(t.cli("next")[1].split()[0], "new-project")
+                if track: self.assertIn("v1-fast/ROADMAP.md", git_in(t.root, "status", "--short"), "git mv staged the move")
+            finally: t.cleanup()
+
+    def test_close_refuses_with_a_phase_open(self):
+        t = self.repo({"plain": "touch ran_plain"})
+        try:
+            (t.dir("02") / "02-ITERATIONS.md").unlink()
+            code, out = t.cli("milestone", "close", "v1"); self.assertEqual(code, 1); self.assertIn("not closed", out)
+            self.assertFalse((t.root / "ran_plain").exists(), "nothing ran"); self.assertTrue((t.pl / "ROADMAP.md").exists())
+        finally: t.cleanup()
 
 
 if __name__ == "__main__":

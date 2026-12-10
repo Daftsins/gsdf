@@ -121,6 +121,54 @@ class Docs(unittest.TestCase):
         self.assertRegex(fm, r"(?m)^tools: ")
 
 
+class WhatRunsWhen(unittest.TestCase):
+    """REQ-55/57: the commands and the model doc say which steps run when. The behaviour itself is tested in
+    test_core.py (Limits, StepPaths, ProductBundles, FullSuite); every gsdf call these files name is resolved
+    by Docs.test_every_gsdf_call_resolves, which reads all of them."""
+    def words(self, rel):
+        return " ".join((ROOT / rel).read_text().split())
+
+    def test_approve(self):
+        t = self.words(".claude/commands/gsdf/approve.md")
+        self.assertIn("runs every plan's shell checks and only the steps for the areas the phase touched", t)
+        self.assertIn("lists each skipped step with its reason", t)
+        self.assertIn("a step that ran and failed blocks", t)
+        self.assertNotIn("runs every config step", t)
+
+    def test_iterate(self):
+        t = self.words(".claude/commands/gsdf/iterate.md")
+        self.assertIn("tests next to what you touched", t)
+        self.assertIn("approve runs the steps for the areas you touched", t)
+        self.assertIn("the full suite runs at milestone close", t)
+        self.assertNotIn("it runs everything before anything is committed", t)
+
+    def test_execute(self):
+        t = self.words(".claude/commands/gsdf/execute.md")
+        self.assertIn("`gsdf verify N` runs the steps for what the phase touched", t)
+        self.assertIn("a step stopped at its limit is a FAIL", t)
+
+    def test_auto(self):
+        row = next(l for l in (ROOT / ".claude/commands/gsdf/auto.md").read_text().splitlines() if l.startswith("| `milestone-done`"))
+        self.assertIn("gsdf milestone close", row); self.assertIn("full suite", row); self.assertIn("the user's call", row)
+
+    def test_progress(self):
+        t = self.words(".claude/commands/gsdf/progress.md")
+        self.assertIn('`gsdf milestone close "<name>"`', t)
+        self.assertIn("runs `gsdf verify --full` and refuses on a failure", t)
+        self.assertIn("exit 3", t)
+        self.assertIn("listening check in a DAW", t)
+        self.assertIn('`gsdf verify-record <key> pass|fail "<what you saw>" --full`', t)
+        self.assertNotIn("plain `mv`", t)
+
+    def test_core_model(self):
+        t = self.words("docs/CORE-MODEL.md")
+        for need in ("`verify_timeout`", "SIGTERM", "SIGKILL after 10 s", "`paths`", "`milestone`", "gsdf cfg verify.<step>.paths",
+                     "skipped with its reason", "`gsdf verify --full`", "`FULL-VERIFY.json`", "`full_suite`", "`gsdf milestone close`"):
+            self.assertIn(need, t)
+        self.assertRegex(t, r"(?s)## 1\. Layout.*FULL-VERIFY\.json.*milestones/<name>/.*## 2\.")
+        self.assertNotIn("default 900 s", t)
+
+
 if __name__ == "__main__":
     unittest.main()
 

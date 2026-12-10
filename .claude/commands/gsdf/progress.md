@@ -26,9 +26,9 @@ problems too.
 
 **3. With `--next`, run it** in this session, by following that command's file.
 
-For `milestone-done`, close it here, spawning nothing:
-1. One question: close the milestone now? (Recommended: yes.)
-2. Move `.planning/ROADMAP.md` and everything in `.planning/phases/` into
-   `.planning/milestones/<milestone name>/` (`git mv` if `.planning/` is tracked, plain `mv`
-   if not). Move, never delete. Check afterwards that ROADMAP.md is gone and `phases/` is empty.
-3. Say: "Milestone archived. `/gsdf:new-project` roadmaps the next one."
+For `milestone-done`, close it here, spawning nothing. One question: close the milestone now?
+(Recommended: yes.) Then `gsdf milestone close "<name>"`: it runs `gsdf verify --full` and refuses on a
+failure; only a pass archives the roadmap and phases. An exit 3 means an agent step is waiting (the
+listening check in a DAW: ask the user to do it and say what they heard). Record it with
+`gsdf verify-record <key> pass|fail "<what you saw>" --full` and run close again. Then say:
+"Milestone archived. `/gsdf:new-project` roadmaps the next one."

@@ -9,12 +9,14 @@ Phase: `$ARGUMENTS` (default: current)
 **0. Confirm.** `gsdf next` must say `iterate N` (or the user named N). Otherwise say what state
 the phase is in and stop: this command commits. Then `gsdf phase start N approve`.
 
-**1. Verify.** `gsdf verify N --plans` runs every config step and every plan's shell checks.
+**1. Verify.** `gsdf verify N --plans` runs every plan's shell checks and only the steps for the areas
+the phase touched. It lists each skipped step with its reason; a step that ran and failed blocks.
+A step over its time limit is stopped and counts as failed. The full suite is not run here.
 
 - Exit 0: go on.
 - Exit 1: "Not approved: <what failed>. Still in iterate mode." Run
   `gsdf phase start N iterate` and stop. Fixing it is the next iteration.
-- Exit 3: perform each `AGENT` step (editor, MCP, or ask the user to listen or look), record it
+- Exit 3: perform each `AGENT` step (editor, MCP, or ask the user to look), record it
   with `gsdf verify-record <key> pass|fail "<what you saw>" --phase N`, run verify again.
 
 Copy its summary line into the report; never write a pass you didn't see run.
