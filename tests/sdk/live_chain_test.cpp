@@ -345,6 +345,42 @@ int main() {
     CHECK(live.freedCount() == 4);
   }
 
+  // setSetting by block id: "gain" is the third block of fileA and the first of fileB, so during the crossover the same
+  // id is node 2 in the chain going out and node 0 in the one coming in; the id form writes the right block in both.
+  {
+    const double rate = 48000.0;
+    const int block = 37;
+    const Stimulus st = stimulus(rate);
+    gsdf::LiveChain live;
+    live.install(gsdf::BlockChain::build(fileA.file, list));
+    live.prepare(specOf(rate, block, false));
+    const std::string gainId = "gain", missing = "nothing";
+    bool checked = false, wrote = false, wroteMissing = true, wroteRow = true;
+    render(st, block, true, [&](gsdf::AudioBlock<float>& io, const gsdf::AudioBlock<float>* k, size_t j) {
+      if (j == 3) live.install(gsdf::BlockChain::build(fileB.file, list));
+      if (j == 4) {  // the new chain was taken by the last block: warming for twice its latency, then 10 ms
+        const gsdf::BlockChain* outgoing = live.playing();
+        const gsdf::BlockChain* incoming = live.latest();  // read before the chains can be retired
+        wrote = live.setSetting(gainId, 0, -3.0f);
+        wroteMissing = live.setSetting(missing, 0, -3.0f);
+        wroteRow = live.setSetting(gainId, 99, -3.0f);
+        if (outgoing && incoming && outgoing != incoming) {
+          const gsdf::BlockGraph &a = outgoing->graph(), &b = incoming->graph();
+          checked = true;
+          CHECK(a.find("gain") == 2 && b.find("gain") == 0);  // the premise: the block moved
+          CHECK(a.setting(a.find("gain"), 0) == -3.0f);
+          CHECK(b.setting(b.find("gain"), 0) == -3.0f);
+          CHECK(a.setting(0, 0) == 0.0f);  // fileA's mix and fileB's drive, the blocks at the other's index: untouched
+          CHECK(b.setting(2, 0) == 2.0f);
+        }
+      }
+      live.process(io, k, false);
+      live.collect();
+    });
+    CHECK(checked);
+    CHECK(wrote && !wroteMissing && !wroteRow);
+  }
+
   if (failures) {
     std::printf("live_chain: %d FAILED\n", failures);
     return 1;
