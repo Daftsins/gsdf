@@ -137,6 +137,8 @@ SETTINGS = [
     # minute. The 2x covers a Mac half as fast; the per-test TIMEOUTs of plan 02-02 catch a hang inside a step far sooner.
     ("verify_timeout", "int", 540, "seconds before one verify step is killed"),
     ("rebuild", "str", "", "rebuilds AND installs the product; runs before every 'try it'"),
+    ("tune_source", "str", "src/plugin.cpp", "plugin projects: the plugin.cpp holding the tuning table gsdf tune moves and bakes"),
+    ("tune_build", "str", "", "plugin projects: builds AND installs the tuning (dev) build; gsdf tune start runs it"),
 ]
 SET = {k: (t, d, h) for k, t, d, h in SETTINGS}
 def setting(pl, k):
@@ -1351,7 +1353,7 @@ def cmd_cfg(pl, a):
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
-            sh = ("set" if v else "(none)") if k == "rebuild" else ("on" if v is True else "off" if v is False else str(v))
+            sh = ("set" if v else "(none)") if k in ("rebuild", "tune_build") else ("on" if v is True else "off" if v is False else str(v))
             print("%-20s %-8s %s" % (k, sh, h))
         print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
         print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
@@ -2149,7 +2151,7 @@ def cmd_kit(a):
         return print("plugin project at %s (built from the GSDF kit, GSDF SDK %s)" % (d, info["version"]))
     if a.sub == "install":
         root = (planning() or Path.cwd() / ".planning").parent
-        n = kit_install(root)
+        n = kit_install(root, a.build)
         if platform.system() == "Darwin": run_limited(["killall", "-9", "AudioComponentRegistrar"], TOOL_QUERY_TIMEOUT)
         return print("installed %d plugin bundle(s) into the system plug-in folders" % n)
     pl = need()
@@ -2199,11 +2201,12 @@ def install_destinations():
 PRODUCT_EXT = {"clap": "clap", "vst3": "vst3", "au": "component"}
 NO_PRODUCTS = "build/ declares no products (no build/gsdf-products-*.json) — reconfigure the build with GSDF SDK 3.1.0 or later"
 
-def product_bundles(root):
-    """(products, fixtures, manifests) of `root`/build: the bundles every build/gsdf-products-<config>.json
-    lists (gsdf_add_plugin writes them; a FIXTURE plugin is not in it), the other bundles found under build/
-    (fixtures, only to be named), and the manifest file names. products is a list of (path, extension)."""
-    build = root / "build"
+def product_bundles(root, build="build"):
+    """(products, fixtures, manifests) of `root`/<build> (default build): the bundles every
+    <build>/gsdf-products-<config>.json lists (gsdf_add_plugin writes them; a FIXTURE plugin is not in it), the
+    other bundles found under it (fixtures, only to be named), and the manifest file names.
+    products is a list of (path, extension)."""
+    build = root / build
     mans = sorted(build.glob("gsdf-products-*.json")) if build.is_dir() else []
     prod = {}
     for m in mans:
@@ -2215,12 +2218,34 @@ def product_bundles(root):
                       if "CMakeFiles" not in b.parts and b.resolve() not in prod) if build.is_dir() else []
     return sorted(prod.items()), fixtures, [m.name for m in mans]
 
+# What a dev build of a plugin carries and a release never does: the reader's status tag (`gsdf::TuningLive`, gsdf/tuning.h,
+# compiled only when GSDF_TUNING is on) and the file path gsdf_add_plugin compiles in (<source folder>/tuning/values.json, with
+# either slash). check_no_tuning.py reads this list too: the marks live here once.
+TUNING_MARKS = (b"gsdf-tuning-reader/", b"tuning/values.json", b"tuning\\values.json")
+TUNING_CHUNK = 1 << 20  # bytes read at a time: a binary is not held whole in memory; 1 MiB is a size choice, not a measurement
+
+def tuning_marks_in(path):
+    """The TUNING_MARKS found in a file, or in every regular file under a folder (a bundle). A mark split across a chunk edge is found."""
+    path = Path(path)
+    files = sorted(f for f in path.rglob("*") if f.is_file() and not f.is_symlink()) if path.is_dir() else [path]
+    keep = max(map(len, TUNING_MARKS)) - 1; found = []
+    for f in files:
+        tail = b""
+        with open(f, "rb") as fh:
+            while True:
+                chunk = fh.read(TUNING_CHUNK)
+                if not chunk: break
+                data = tail + chunk
+                found += [m for m in TUNING_MARKS if m in data and m not in found]
+                tail = data[-keep:]
+    return found
+
 def name_fixtures(fixtures, manifests):
     for f in fixtures: print("SKIP fixture %s: not a product (not in %s)" % (f.name, ", ".join("build/" + m for m in manifests)))
 
-def kit_install(root):
+def kit_install(root, build="build"):
     """Copies the build's product bundles into the system plug-in folders; names each fixture it leaves. Returns the count."""
-    products, fixtures, mans = product_bundles(root)
+    products, fixtures, mans = product_bundles(root, build)
     if not mans or not products: raise GsdfError("install: " + NO_PRODUCTS)
     dest = install_destinations(); n = 0
     for b, ext in products:
@@ -2254,6 +2279,9 @@ def cmd_kit_validate(pl, k, info):
     for b, _ in products:
         if not b.exists(): fails += 1; print("FAIL validate: %s is listed in the build's products but is not built — build first" % b.name)
     found = {e: [b for b in bs if b.exists()] for e, bs in found.items()}
+    for bs in found.values():
+        for b in bs:
+            if tuning_marks_in(b): fails += 1; print("FAIL tuning: %s is a dev build (it reads tuning/values.json) — gsdf rebuild makes the release" % b.name)
     def run(name, cmd, timeout, const):
         nonlocal fails
         code, out, secs, stopped = run_quiet(cmd, root, pl / "logs" / ("validate-%s.log" % slug(name)), timeout)
@@ -2605,6 +2633,243 @@ def cmd_hook(name):
 # =====================================================================================
 # CLI
 # =====================================================================================
+# =====================================================================================
+# gsdf tune — move a plugin's values by ear, keep versions, bake the chosen ones into plugin.cpp
+# =====================================================================================
+# The plugin side is <gsdf/tuning.h>: plugin.cpp holds ONE `static constexpr gsdf::TuningValue <ident>[] = {` table,
+# one row per line; the dev build reads <folder of plugin.cpp>/tuning/values.json and answers in tuning/status.txt.
+# Twice REQ-58's 500 ms budget from a write to heard (the reader's own bound is 316 ms: kTuningWatchMs in tuning.h).
+TUNE_CONFIRM_S = 1.0
+TUNE_POLL_S = 0.02       # how often set looks at the status file: a fifth of the reader's 100 ms watch (kTuningWatchMs), so it adds at most 20 ms
+FNV_OFFSET = 0xcbf29ce484222325   # FNV-1a 64-bit offset basis (published FNV parameter; <gsdf/tuning.h> fnv1a64 uses the same)
+FNV_PRIME = 0x100000001b3         # FNV 64-bit prime (published FNV parameter)
+FLOAT32_DIGITS = 9                # decimal digits that always identify one float32 (IEEE 754 binary32: max_digits10)
+TUNE_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+TUNE_START = re.compile(r"static\s+constexpr\s+gsdf::TuningValue\s+\w+\s*\[\s*\]\s*=\s*\{")
+TUNE_ROW = re.compile(r'^[ \t]*\{"(?P<name>[a-z][a-z0-9_]*)",[ \t]*(?P<val>%s)f,[ \t]*(?P<min>%s)f,[ \t]*(?P<max>%s)f,[ \t]*"(?P<unit>[^"\\]*)"\},[ \t]*(?://.*)?$' % (TUNE_NUM, TUNE_NUM, TUNE_NUM))
+TUNE_MARK = re.compile(r"^[ \t]*// set by ear, ")
+TUNE_VERSION = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+def fnv1a64(data):
+    """FNV-1a 64 of bytes, 16 lowercase hex digits: what the dev build puts in its status line for a file."""
+    h = FNV_OFFSET
+    for b in data: h = ((h ^ b) * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+# The largest finite IEEE 754 binary32 value, (2 - 2**-23) * 2**127 (IEEE 754-2019 §3.3, binary32: emax 127, p 24).
+FLT_MAX = (2 - 2 ** -23) * 2 ** 127
+
+def f32(x):
+    """x as the float32 the plugin plays (the dev build reads a double and casts it)."""
+    import struct
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+def f32_text(x):
+    """The shortest decimal that reads back as float32 x, with a `.` or an exponent (no `f`)."""
+    v = f32(x)
+    for digits in range(1, FLOAT32_DIGITS + 1):
+        s = "%.*g" % (digits, v)
+        if f32(float(s)) == v: break
+    if "e" in s and 1e-4 <= abs(v) < 1e15:          # %g writes 4e+02 for 400 at one digit: a person writes 400
+        from decimal import Decimal
+        s = format(Decimal(s), "f")
+    return s if re.search(r"[.eE]", s) else s + ".0"
+
+def num_text(x):
+    """A number as a person writes it: 400, not 400.0."""
+    return str(int(x)) if x == int(x) and abs(x) < 1e15 else repr(x)
+
+def tuning_rows(text):
+    """The rows of plugin.cpp's one tuning table: [(name, value_text, min, max, unit, line_index)], texts without
+    their `f`. Zero or several tables, or a row not in the one-line form, is an error that names the line."""
+    lines = text.splitlines()
+    starts = [i for i, l in enumerate(lines) if TUNE_START.search(l)]
+    if not starts: raise GsdfError("no tuning table in plugin.cpp (a `static constexpr gsdf::TuningValue <name>[] = {` with one row per line)")
+    if len(starts) > 1: raise GsdfError("%d tuning tables in plugin.cpp (lines %s): there must be exactly one" % (len(starts), ", ".join(str(i + 1) for i in starts)))
+    out = []
+    for i in range(starts[0] + 1, len(lines)):
+        l = lines[i].strip()
+        if l.startswith("};") or l == "}": return out
+        if not l or l.startswith("//"): continue
+        m = TUNE_ROW.match(lines[i])
+        if not m: raise GsdfError('plugin.cpp line %d is not a tuning row: %s\n  rows are one per line: {"<name>", <value>f, <min>f, <max>f, "<unit>"},' % (i + 1, lines[i].strip()))
+        out.append((m["name"], m["val"], m["min"], m["max"], m["unit"], i))
+    raise GsdfError("the tuning table in plugin.cpp (line %d) has no closing `};`" % (starts[0] + 1))
+
+def tune_values_read(text):
+    """{name: number} from a tuning file (JSON with // comments, as <gsdf/tuning.h> reads it)."""
+    plain = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
+    try: d = json.loads(plain)
+    except ValueError as e: raise GsdfError("the tuning file is not valid JSON (%s)" % e)
+    if not isinstance(d, dict) or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in d.values()):
+        raise GsdfError("the tuning file must be one { } of numbers")
+    return d
+
+def tune_range(name, v, rows):
+    """Row `name`'s (min, max, unit); a GsdfError naming the value and the range when v is outside it. Compared as
+    float32, as the dev build does: a file may name a range end as a decimal."""
+    row = next((r for r in rows if r[0] == name), None)
+    if not row: raise GsdfError("%s: no such tuning value; the names are %s" % (name, ", ".join(r[0] for r in rows)))
+    lo, hi = float(row[2]), float(row[3]); unit = " " + row[4] if row[4] else ""
+    if v != v or abs(v) == float("inf") or abs(v) > FLT_MAX or f32(v) < f32(lo) or f32(v) > f32(hi):
+        raise GsdfError("%s: %s is outside %s to %s%s" % (name, num_text(v), num_text(lo), num_text(hi), unit))
+    return lo, hi, unit
+
+def tune_header(rows):
+    out = ["// gsdf tune: the values the dev build plays instead of plugin.cpp's. Move them with `gsdf tune set`."]
+    for r in rows: out.append("// %s  %s to %s%s  (plugin.cpp: %s)" % (r[0], num_text(float(r[2])), num_text(float(r[3])), " " + r[4] if r[4] else "", num_text(float(r[1]))))
+    return "\n".join(out) + "\n"
+
+def tune_values_text(rows, values):
+    """The values file: the comment header, then the moved values in table order."""
+    body = ",\n".join('  "%s": %s' % (r[0], num_text(values[r[0]])) for r in rows if r[0] in values)
+    return tune_header(rows) + ("{\n%s\n}\n" % body if body else "{}\n")
+
+def tune_bake_text(cpp_text, values, session, day):
+    """(new plugin.cpp text, moves) for the values of a tuning file. A row whose float32 differs gets the shortest
+    decimal that reads back the same, and `// set by ear, <day>, tuning session <session>` on the line above (an older
+    such line is replaced). moves = [(name, old, new)] as display text. Every other byte is untouched."""
+    rows = tuning_rows(cpp_text)
+    for name, v in values.items(): tune_range(name, v, rows)
+    lines = cpp_text.splitlines(keepends=True); moves = []
+    for name, val, lo, hi, unit, i in sorted(tuning_rows(cpp_text), key=lambda r: -r[5]):
+        if name not in values or f32(values[name]) == f32(float(val)): continue
+        new = f32_text(values[name]); m = TUNE_ROW.match(lines[i].rstrip("\r\n"))
+        lines[i] = lines[i][:m.start("val")] + new + lines[i][m.end("val"):]
+        eol = "\r\n" if lines[i].endswith("\r\n") else "\n"
+        mark = "%s// set by ear, %s, tuning session %s%s" % (re.match(r"[ \t]*", lines[i]).group(0), day, session, eol)
+        if i > 0 and TUNE_MARK.match(lines[i - 1]): lines[i - 1] = mark
+        else: lines.insert(i, mark)
+        moves.append((name, num_text(float(val)), new))
+    return "".join(lines), sorted(moves, key=lambda m: [r[0] for r in rows].index(m[0]))
+
+def tune_is_plugin(pl):
+    cfg = config(pl); preset = cfg.get("preset") or "generic"
+    if not (preset.startswith("plugin") or cfg.get("kit")):
+        raise GsdfError("gsdf tune is for plugins only (preset %s, not linked to the plugin kit)" % preset)
+
+class TuneFiles:
+    """Where one project's tuning files are: beside the plugin.cpp that holds the table."""
+    def __init__(self, pl):
+        self.root = pl.parent; self.rel = setting(pl, "tune_source"); self.cpp = self.root / self.rel
+        self.dir = self.cpp.parent / "tuning"; self.values = self.dir / "values.json"; self.status = self.dir / "status.txt"
+        self.versions = self.dir / "versions"
+    def rows(self):
+        if not self.cpp.exists(): raise GsdfError("%s does not exist — gsdf cfg tune_source <the plugin.cpp with the tuning table>" % self.rel)
+        return tuning_rows(read(self.cpp))
+    def current(self):
+        return tune_values_read(read(self.values)) if self.values.exists() else {}
+    def status_line(self):
+        ls = read(self.status).splitlines()
+        return ls[1] if len(ls) > 1 and ls[0].startswith("gsdf-tuning-reader/") else ""
+
+def tune_confirm(tf, data):
+    """Wait up to TUNE_CONFIRM_S for the dev build's status to name `data`'s hash. Prints the outcome; returns the exit code."""
+    want = fnv1a64(data); end = time.monotonic() + TUNE_CONFIRM_S
+    while True:
+        parts = tf.status_line().split(None, 2)
+        if len(parts) >= 2 and parts[1].rstrip(":") == want and parts[0] in ("loaded", "refused"):
+            if parts[0] == "loaded": print("heard: the dev build loaded it"); return 0
+            print("refused by the dev build: %s" % (tf.status_line().split(": ", 1)[1] if ": " in tf.status_line() else tf.status_line())); return 1
+        if time.monotonic() >= end: break
+        time.sleep(TUNE_POLL_S)
+    # Written but not heard is not success: exit 3, like a verify step still waiting on a person (review 2026-12-11).
+    print("written, NOT heard: no dev build confirmed it within %g s. Is the dev build open in the DAW (gsdf tune start N "
+          "installs it)? If it is, it reads the tuning folder beside the first source of gsdf_add_plugin, which must be %s"
+          % (TUNE_CONFIRM_S, tf.dir))
+    return 3
+
+def tune_log(pl, p, text):
+    with locked(pl): make_dir(pl, p); iter_log(p, text)
+
+def tune_play(tf, rows, values, moved=()):
+    """Write the values file (atomic: the plugin never reads half of it), then wait to be heard. A value whose row left
+    plugin.cpp is named as dropped: the dev build would refuse the whole file for an unknown name."""
+    names = {r[0] for r in rows}
+    for gone in sorted(n for n in values if n not in names): print("dropped %s: plugin.cpp has no such tuning value" % gone)
+    text = tune_values_text(rows, values); write(tf.values, text)
+    for m in moved: print(m)
+    return tune_confirm(tf, text.encode("utf-8"))
+
+def cmd_tune(pl, a):
+    tune_is_plugin(pl); tf = TuneFiles(pl); sub = a.sub
+    if sub == "start":
+        p = find(pl, a.phase); st = phase_state(pl, p)
+        if VERB.get(st) != "iterate": raise GsdfError("phase %s is %s, not in iterate: tuning is for a built phase (gsdf next says what is next)" % (p.id, st))
+        c = setting(pl, "tune_build")
+        if not c: raise GsdfError('nothing to build the tuning build with. Set it: gsdf cfg tune_build "<command that builds it with -DGSDF_TUNING=ON and installs it>"')
+        rows = tf.rows(); warn_cloud(pl.parent)
+        code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "tune-build.log", REBUILD_TIMEOUT)
+        if code:
+            print(fail_excerpt(out, 15)); print("tune build FAILED (%s, %ds) — full log: .planning/logs/tune-build.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
+        if not tf.values.exists(): write(tf.values, tune_values_text(rows, {}))
+        tune_log(pl, p, "tune: session %s started" % p.id)
+        print("tuning build installed (%ds). Reload the plugin once in the DAW; then: gsdf tune set <name>=<value>" % secs); return 0
+    rows = tf.rows()
+    if sub == "values":
+        have = tf.current()
+        for r in rows:
+            print("%-20s %-10s %-10s %s to %s%s" % (r[0], num_text(float(r[1])), num_text(have[r[0]]) if r[0] in have else "-", num_text(float(r[2])), num_text(float(r[3])), " " + r[4] if r[4] else ""))
+        print(tf.status_line() or "no dev build has read the file yet"); return 0
+    if sub == "set":
+        have = tf.current() if tf.values.exists() else {}; asked = {}
+        for mv in a.moves:
+            name, eq, num = mv.partition("=")
+            if not eq or not name or not num: raise GsdfError("%r: write each move as name=value" % mv)
+            try: v = float(num)
+            except ValueError: raise GsdfError("%s: %r is not a number" % (name, num))
+            if v != v or abs(v) == float("inf"): raise GsdfError("%s: %r is not a number" % (name, num))
+            tune_range(name, v, rows); asked[name] = v
+        moved = []
+        for name, v in asked.items():
+            r = next(r for r in rows if r[0] == name); was = have.get(name, float(r[1]))
+            moved.append("%s %s → %s%s" % (name, num_text(was), num_text(v), " " + r[4] if r[4] else ""))
+        have.update(asked)
+        return tune_play(tf, rows, have, moved)
+    if sub == "log":
+        tune_log(pl, find(pl, a.phase), "tune: " + " ".join(a.text)); return 0
+    if sub == "save":
+        if not TUNE_VERSION.match(a.name): raise GsdfError("a version name is a-z0-9 and dashes, starting with a letter or digit (got %r)" % a.name)
+        if not tf.values.exists(): raise GsdfError("nothing to save: no tuning file yet (gsdf tune set ...)")
+        f = tf.versions / (a.name + ".json")
+        if f.exists() and not a.replace: raise GsdfError("version %s exists: gsdf tune save %s --replace to overwrite it" % (a.name, a.name))
+        write(f, read(tf.values)); print("saved %s" % a.name); return 0
+    if sub == "load":
+        f = tf.versions / (a.name + ".json")
+        if not TUNE_VERSION.match(a.name) or not f.exists():
+            have = sorted(x.stem for x in tf.versions.glob("*.json")) if tf.versions.is_dir() else []
+            raise GsdfError("no version %s (saved: %s)" % (a.name, ", ".join(have) or "none"))
+        text = read(f); write(tf.values, text); print("playing %s" % a.name)
+        return tune_confirm(tf, text.encode("utf-8"))
+    if sub == "versions":
+        names = sorted(tf.versions.glob("*.json")) if tf.versions.is_dir() else []
+        if not names: print("no saved versions (gsdf tune save <name>)"); return 0
+        playing = tf.values.read_bytes() if tf.values.exists() else None
+        for f in names:
+            v = tune_values_read(read(f))
+            vals = ", ".join("%s %s" % (r[0], num_text(v[r[0]])) for r in rows if r[0] in v) or "plugin.cpp's values"
+            print("%-16s %s%s" % (f.stem, vals, "   ← playing" if f.read_bytes() == playing else ""))
+        return 0
+    if sub == "bake":
+        p = find(pl, a.phase); values = tf.current(); cpp = read(tf.cpp)
+        new, moves = tune_bake_text(cpp, values, p.id, date.today().isoformat())
+        if not moves: print("nothing to bake"); return 0
+        try:
+            write(tf.cpp, new)
+            after = tuning_rows(read(tf.cpp)); now_rows = {r[0]: r[1] for r in after}
+            for r in rows:   # what plugin.cpp holds must be the float32 the dev build played
+                want = f32(values[r[0]]) if r[0] in values else f32(float(r[1]))
+                if f32(float(now_rows[r[0]])) != want: raise GsdfError("%s: plugin.cpp now holds %s, which does not read back as the value the dev build played (%s)" % (r[0], now_rows[r[0]], num_text(values.get(r[0], float(r[1])))))
+        except BaseException:
+            write(tf.cpp, cpp); raise
+        write(tf.values, tune_values_text(after, {}))
+        text = ", ".join("%s %s → %s" % m for m in moves)
+        tune_log(pl, p, "tune: baked %s into %s" % (text, tf.rel))
+        print("baked into %s:\n%s\nset by ear, tuning session %s; the values file is reset, so the dev build keeps playing the same sound." % (tf.rel, "\n".join("  " + "%s %s → %s" % m for m in moves), p.id))
+        print("next: gsdf rebuild installs the release build"); return 0
+    raise GsdfError("unknown tune command %s" % sub)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="gsdf", description=__doc__.split("\n")[0])
     ap.add_argument("-V", "--version", action="store_true", help="version and install path")
@@ -2674,8 +2939,18 @@ def build_parser():
     n = kss.add_parser("new", help="generate a plugin project from the kit"); n.add_argument("name", nargs="+"); n.add_argument("--dir"); n.add_argument("--vendor"); n.add_argument("--instrument", action="store_true")
     kss.add_parser("link", help="wire this project to the kit: MCP server, skill, kit version, validate step")
     kss.add_parser("validate", help="clap-validator, pluginval 10 and auval on every built bundle")
-    kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders")
+    s = kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders"); s.add_argument("--build", default="build", help="the build folder whose products to copy (default build; gsdf tune uses build-tune)")
     kss.add_parser("clap-probe", help="a .clap's parameters; for a lone on/off one, that it takes a value (validate uses it)").add_argument("bundle")
+    tn = add("tune", "plugins: move values by ear in a dev build, keep named versions, bake the chosen ones into plugin.cpp")
+    tss = tn.add_subparsers(dest="sub", metavar="<sub>", required=True)
+    tss.add_parser("start", help="build and install the dev build for a phase in iterate").add_argument("phase")
+    tss.add_parser("values", help="what can move, what plugin.cpp holds, what the file holds, and what the dev build last said")
+    s = tss.add_parser("set", help="move values: gsdf tune set duck_release_ms=400 ..."); s.add_argument("moves", nargs="+", metavar="name=value")
+    s = tss.add_parser("log", help='record an accepted move: gsdf tune log <id> "<what they heard> → <what moved>"'); s.add_argument("phase"); s.add_argument("text", nargs="+")
+    s = tss.add_parser("save", help="keep the playing values as a named version"); s.add_argument("name"); s.add_argument("--replace", action="store_true")
+    tss.add_parser("load", help="play a saved version").add_argument("name")
+    tss.add_parser("versions", help="the saved versions, the playing one marked")
+    tss.add_parser("bake", help="write the moved values into plugin.cpp as constants, marked 'set by ear'").add_argument("phase")
     add("statusline", "Claude Code status line")
     add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "context", "session"])
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")
@@ -2720,7 +2995,7 @@ def main(argv):
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the
     # long runners (verify, red, rebuild, fix's checks) hold it only around their own writes,
     # so a 25-minute verify no longer stalls `gsdf state` or `gsdf context`.
-    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix", "milestone") \
+    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix", "milestone", "tune") \
         or (c == "plans" and not a.supersede) or (c == "phase" and a.sub == "list") or (c == "iter" and a.sub in ("list", "count")) \
         or (c == "cfg" and not a.value) or (c == "quick" and not a.slug)
     with (nullcontext() if reader else locked(pl)):
@@ -2729,6 +3004,7 @@ def main(argv):
         if c == "defer": return state_append(pl, "Deferred", "- %s — %s" % (date.today().isoformat(), free_text("defer", a.text)))
         if c == "check": return cmd_check(pl)
         if c == "rebuild": sys.exit(cmd_rebuild(pl))
+        if c == "tune": sys.exit(cmd_tune(pl, a))      # a reader above: it holds the lock only around its own .planning/ writes
         if c == "cfg": return cmd_cfg(pl, a)
         if c == "quick": return cmd_quick(pl, a)
         if c == "protect": return cmd_protect(pl, a)

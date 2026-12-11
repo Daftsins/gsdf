@@ -1438,6 +1438,35 @@ class ProductBundles(unittest.TestCase):
             self.assertIn("FAIL validate: build/ declares no products (no build/gsdf-products-*.json) — reconfigure the build with GSDF SDK 3.1.0 or later", out)
         finally: t.cleanup()
 
+    def test_validate_refuses_a_dev_build(self):
+        t, b = self.build()
+        try:
+            self.manifest(b)
+            (b / "A.clap" / "Contents" / "MacOS").mkdir(parents=True)
+            g.write(b / "A.clap" / "Contents" / "MacOS" / "A", "xx gsdf-tuning-reader/1 xx")
+            rc, out, calls = self.validate(t)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("FAIL tuning: A.clap is a dev build (it reads tuning/values.json) — gsdf rebuild makes the release", out)
+            self.assertNotIn("FAIL tuning: A.vst3", out)
+            (b / "A.clap" / "Contents" / "MacOS" / "A").write_text("a release binary")
+            rc, out, calls = self.validate(t)
+            self.assertNotIn("FAIL tuning", out); self.assertEqual(rc, 0, out)
+        finally: t.cleanup()
+
+    def test_a_mark_split_over_the_chunk_edge_is_found(self):
+        t, b = self.build()
+        try:
+            mark = g.TUNING_MARKS[0]; size = g.TUNING_CHUNK
+            f = b / "split.bin"
+            for cut in (1, len(mark) // 2, len(mark) - 1):   # the mark straddles the edge at every offset
+                f.write_bytes(b"." * (size - cut) + mark + b"." * 10)
+                self.assertEqual(g.tuning_marks_in(f), [mark], cut)
+            f.write_bytes(b"." * (2 * size))
+            self.assertEqual(g.tuning_marks_in(f), [])
+            d = b / "B.vst3" / "Contents"; d.mkdir(parents=True); g.write(d / "x", "tuning\\values.json")
+            self.assertEqual(g.tuning_marks_in(b / "B.vst3"), [b"tuning\\values.json"])
+        finally: t.cleanup()
+
     def test_install_copies_only_the_products(self):
         t, b = self.build()
         try:
@@ -1559,6 +1588,332 @@ class FullSuite(unittest.TestCase):
             code, out = t.cli("milestone", "close", "v1"); self.assertEqual(code, 1); self.assertIn("not closed", out)
             self.assertFalse((t.root / "ran_plain").exists(), "nothing ran"); self.assertTrue((t.pl / "ROADMAP.md").exists())
         finally: t.cleanup()
+
+
+CPP_TABLE = '''// plugin
+#include <gsdf/tuning.h>
+// What a tuning session may move.
+static constexpr gsdf::TuningValue kTuning[] = {
+    {"duck_attack_ms", 5.0f, 0.1f, 100.0f, "ms"},
+    {"duck_release_ms", 120.0f, 10.0f, 1000.0f, "ms"},
+};
+int other = 1;
+'''
+
+
+def f32(x):
+    import struct
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+class Tune(unittest.TestCase):
+    """REQ-61/62: `gsdf tune` moves values by ear, keeps named versions and bakes them into plugin.cpp."""
+    def project(self, preset="plugin", kit=False, build="touch tune-built", cpp=CPP_TABLE, state="executed"):
+        t = Tree(order=["01"])
+        cfg = {"verify": {}, "tune_build": build}
+        if preset: cfg["preset"] = preset
+        if kit: cfg["kit"] = {"sdk_version": "x"}
+        g.save_config(t.pl, cfg)
+        if state in ("executed", "executing", "blocked"):
+            t.plan("01"); t.summary("01", status="complete" if state == "executed" else "partial")
+        g.write(t.root / "src" / "plugin.cpp", cpp)
+        return t
+
+    def tdir(self, t): return t.root / "src" / "tuning"
+
+    def run_tune(self, t, *args, plugin=None, confirm=0.5):
+        """In-process `gsdf tune ...`; `plugin` is a thread body standing in for the open dev build."""
+        import threading
+        a = g.build_parser().parse_args(["tune", *args])
+        saved = g.TUNE_CONFIRM_S; g.TUNE_CONFIRM_S = confirm
+        th = threading.Thread(target=plugin, daemon=True) if plugin else None
+        buf = io.StringIO()
+        try:
+            if th: th.start()
+            with redirect_stdout(buf):
+                try: rc = g.cmd_tune(t.pl, a)
+                except g.GsdfError as e: rc = 1; buf.write(str(e) + "\n")
+        finally:
+            g.TUNE_CONFIRM_S = saved
+            if th: th.join(5)
+        return rc, buf.getvalue()
+
+    def hears(self, t, verdict="loaded"):
+        """A stand-in for the open plugin: when values.json appears or changes, write the status file for its bytes."""
+        vf = self.tdir(t) / "values.json"; st = self.tdir(t) / "status.txt"
+        seen = vf.read_bytes() if vf.exists() else None        # what is there before the move: not news
+        def body():
+            nonlocal seen; end = time.monotonic() + 3
+            while time.monotonic() < end:
+                b = vf.read_bytes() if vf.exists() else None
+                if b is not None and b != seen:
+                    seen = b
+                    if verdict == "ignore": continue
+                    line = "loaded %s 2026-12-11T00:00:00Z" % g.fnv1a64(b) if verdict == "loaded" else \
+                           "refused %s 2026-12-11T00:00:00Z: line 3: duck_attack_ms: boom; still playing the previous values" % g.fnv1a64(b)
+                    g.write(st, "gsdf-tuning-reader/1\n%s\n" % line)
+                    return
+                time.sleep(0.005)
+        return body
+
+    def test_plugins_only(self):
+        t = self.project(preset=None, kit=False)
+        try:
+            for args in (("values",), ("start", "01"), ("versions",)):
+                code, out = t.cli("tune", *args); self.assertEqual(code, 1, out)
+                self.assertIn("gsdf tune is for plugins only (preset generic, not linked to the plugin kit)", out)
+            for preset, kit in (("plugin", False), (None, True)):
+                t2 = self.project(preset=preset, kit=kit)
+                try:
+                    code, out = t2.cli("tune", "values"); self.assertEqual(code, 0, out)
+                finally: t2.cleanup()
+        finally: t.cleanup()
+
+    def test_fnv_known_vectors(self):
+        self.assertEqual(g.fnv1a64(b"a"), "af63dc4c8601ec8c")
+        self.assertEqual(g.fnv1a64(b""), "cbf29ce484222325")
+
+    def test_table_parser_names_the_bad_line(self):
+        rows = g.tuning_rows(CPP_TABLE)
+        self.assertEqual([(r[0], r[1], r[2], r[3], r[4]) for r in rows],
+                         [("duck_attack_ms", "5.0", "0.1", "100.0", "ms"), ("duck_release_ms", "120.0", "10.0", "1000.0", "ms")])
+        with self.assertRaises(g.GsdfError) as e: g.tuning_rows("int x;\n")
+        self.assertIn("no tuning table", str(e.exception))
+        with self.assertRaises(g.GsdfError) as e: g.tuning_rows(CPP_TABLE + CPP_TABLE)
+        self.assertIn("2 tuning tables", str(e.exception))
+        bad = CPP_TABLE.replace('120.0f, 10.0f, 1000.0f, "ms"},', '120.0f,\n        10.0f, 1000.0f, "ms"},')
+        with self.assertRaises(g.GsdfError) as e: g.tuning_rows(bad)
+        self.assertIn("line 6", str(e.exception))
+
+    def test_start_needs_iterate_and_a_build_command(self):
+        t = self.project(state="planned")
+        try:
+            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("planned", out); self.assertIn("iterate", out)
+            self.assertFalse((t.root / "tune-built").exists())
+        finally: t.cleanup()
+        t = self.project(build="")
+        try:
+            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("gsdf cfg tune_build", out)
+        finally: t.cleanup()
+
+    def test_start_builds_creates_the_file_once_and_logs(self):
+        t = self.project()
+        try:
+            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 0, out)
+            self.assertTrue((t.root / "tune-built").exists()); self.assertTrue((t.pl / "logs" / "tune-build.log").exists())
+            vf = self.tdir(t) / "values.json"; text = vf.read_text()
+            self.assertIn("// duck_attack_ms  0.1 to 100 ms  (plugin.cpp: 5)", text)
+            self.assertIn("// duck_release_ms  10 to 1000 ms  (plugin.cpp: 120)", text)
+            self.assertEqual(g.tune_values_read(text), {})
+            self.assertIn("tune: session 01 started", t.cli("iter", "list", "01")[1])
+            vf.write_text(text.replace("{}", '{"duck_attack_ms": 9}'))
+            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 0, out)
+            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 9})
+        finally: t.cleanup()
+
+    def test_a_failing_build_is_reported(self):
+        t = self.project(build="echo nope; exit 3")
+        try:
+            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("tune-build.log", out)
+            self.assertFalse((self.tdir(t) / "values.json").exists())
+        finally: t.cleanup()
+
+    def test_values_lists_rows_and_the_status(self):
+        t = self.project()
+        try:
+            t.cli("tune", "start", "01")
+            code, out = t.cli("tune", "values"); self.assertEqual(code, 0, out)
+            self.assertRegex(out, r"duck_attack_ms\s+5\s+-\s+0\.1 to 100 ms")
+            self.assertIn("no dev build has read the file yet", out)
+            self.run_tune(t, "set", "duck_attack_ms=20", plugin=self.hears(t))
+            g.write(self.tdir(t) / "status.txt", "gsdf-tuning-reader/1\nloaded abc 2026-12-11T00:00:00Z\n")
+            code, out = t.cli("tune", "values")
+            self.assertRegex(out, r"duck_attack_ms\s+5\s+20\s+0\.1 to 100 ms"); self.assertIn("loaded abc 2026-12-11T00:00:00Z", out)
+        finally: t.cleanup()
+
+    def test_set_refuses_bad_input_and_leaves_the_file_alone(self):
+        t = self.project()
+        try:
+            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"; before = vf.read_bytes()
+            for args, words in ((("duck_nope=1",), "no such"), (("duck_attack_ms=fast",), "number"), (("duck_attack_ms=500",), "outside 0.1 to 100 ms"),
+                                (("duck_release_ms=9",), "outside 10 to 1000 ms"), (("duck_attack_ms",), "name=value"),
+                                (("duck_attack_ms=nan",), "number"), (("duck_attack_ms=5", "duck_release_ms=5000"), "5000")):
+                code, out = t.cli("tune", "set", *args); self.assertEqual(code, 1, (args, out)); self.assertIn(words, out)
+                self.assertEqual(vf.read_bytes(), before, "the file is untouched: " + str(args))
+        finally: t.cleanup()
+
+    def test_set_is_heard_refused_or_unconfirmed(self):
+        t = self.project()
+        try:
+            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"
+            rc, out = self.run_tune(t, "set", "duck_release_ms=400", "duck_attack_ms=20", plugin=self.hears(t))
+            self.assertEqual(rc, 0, out)
+            self.assertIn("duck_release_ms 120 → 400 ms", out); self.assertIn("duck_attack_ms 5 → 20 ms", out); self.assertIn("heard: the dev build loaded it", out)
+            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 20, "duck_release_ms": 400})
+            self.assertLess(vf.read_text().index('"duck_attack_ms"'), vf.read_text().index('"duck_release_ms"'), "keys in table order")
+            # a second move merges with the first and reports from the value that was playing
+            rc, out = self.run_tune(t, "set", "duck_release_ms=250", plugin=self.hears(t))
+            self.assertIn("duck_release_ms 400 → 250 ms", out)
+            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 20, "duck_release_ms": 250})
+            rc, out = self.run_tune(t, "set", "duck_attack_ms=30", plugin=self.hears(t, "refused"))
+            self.assertEqual(rc, 1, out); self.assertIn("line 3: duck_attack_ms: boom", out)
+            rc, out = self.run_tune(t, "set", "duck_attack_ms=31", plugin=self.hears(t, "ignore"), confirm=0.15)
+            self.assertEqual(rc, 3, "written but not heard is not success (review 2026-12-11): " + out)
+            self.assertIn("written, NOT heard: no dev build confirmed it within 0.15 s", out)
+            self.assertIn("reads the tuning folder beside the first source of gsdf_add_plugin", out)
+            # a value in the file whose row left plugin.cpp is named, not dropped silently
+            vf.write_text('{"duck_attack_ms": 20, "old_knob": 3}\n')
+            rc, out = self.run_tune(t, "set", "duck_release_ms=200", plugin=self.hears(t))
+            self.assertIn("dropped old_knob: plugin.cpp has no such tuning value", out)
+        finally: t.cleanup()
+
+    def test_range_accepts_every_float32_up_to_its_largest(self):
+        # review 2026-12-11: an unsourced 3.4e38 cap refused valid float32 values between it and FLT_MAX.
+        rows = [("x", "0", "-3.4028234663852886e38", "3.4028234663852886e38", "", 0)]
+        g.tune_range("x", 3.40282e38, rows)
+        with self.assertRaises(g.GsdfError): g.tune_range("x", 3.5e38, rows)
+
+    def test_the_default_wait_is_one_second(self):
+        self.assertEqual(g.TUNE_CONFIRM_S, 1.0)
+
+    def test_set_without_a_started_session_makes_the_file(self):
+        t = self.project()
+        try:
+            rc, out = self.run_tune(t, "set", "duck_attack_ms=7", plugin=self.hears(t))
+            self.assertEqual(rc, 0, out); self.assertEqual(g.tune_values_read((self.tdir(t) / "values.json").read_text()), {"duck_attack_ms": 7})
+        finally: t.cleanup()
+
+    def test_log_shows_in_the_iteration_list(self):
+        t = self.project()
+        try:
+            code, out = t.cli("tune", "log", "01", "duck lets go too fast → release 120 → 400"); self.assertEqual(code, 0, out)
+            self.assertIn("tune: duck lets go too fast → release 120 → 400", t.cli("iter", "list", "01")[1])
+        finally: t.cleanup()
+
+    def test_versions_save_load_and_ab(self):
+        t = self.project()
+        try:
+            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"
+            self.run_tune(t, "set", "duck_release_ms=400", plugin=self.hears(t)); self.assertEqual(self.run_tune(t, "save", "slow")[0], 0)
+            self.run_tune(t, "set", "duck_release_ms=40", "duck_attack_ms=2", plugin=self.hears(t)); self.assertEqual(self.run_tune(t, "save", "fast")[0], 0)
+            a, b = (self.tdir(t) / "versions" / "slow.json").read_bytes(), (self.tdir(t) / "versions" / "fast.json").read_bytes()
+            self.assertNotEqual(a, b)
+            rc, out = self.run_tune(t, "save", "slow"); self.assertEqual(rc, 1); self.assertIn("--replace", out)
+            self.assertEqual((self.tdir(t) / "versions" / "slow.json").read_bytes(), a)
+            for bad in ("Slow", "X1", "a b", "a_b", "x.y"):
+                rc, out = self.run_tune(t, "save", bad); self.assertEqual(rc, 1, bad); self.assertIn("a-z0-9", out)
+            for name, want in (("slow", a), ("fast", b), ("slow", a)):
+                rc, out = self.run_tune(t, "load", name, plugin=self.hears(t)); self.assertEqual(rc, 0, out)
+                self.assertIn("playing " + name, out); self.assertIn("heard: the dev build loaded it", out)
+                self.assertEqual(vf.read_bytes(), want, "loading %s leaves the file byte-equal to the version" % name)
+            rc, out = self.run_tune(t, "versions"); self.assertEqual(rc, 0, out)
+            lines = out.splitlines(); slow = [l for l in lines if l.startswith("slow")][0]; fast = [l for l in lines if l.startswith("fast")][0]
+            self.assertIn("duck_release_ms 400", slow); self.assertIn("playing", slow); self.assertNotIn("playing", fast)
+            self.assertIn("duck_attack_ms 2", fast)
+            rc, out = self.run_tune(t, "load", "nope"); self.assertEqual(rc, 1); self.assertIn("slow", out)
+            rc, out = self.run_tune(t, "save", "slow", "--replace"); self.assertEqual(rc, 0, out)
+        finally: t.cleanup()
+
+    def test_kit_install_takes_the_named_build_folder(self):
+        t = Tree(order=["01"]); b = t.root / "build-tune"
+        try:
+            (b / "A.clap").mkdir(parents=True)
+            g.write(b / "gsdf-products-Release.json", json.dumps({"format": 1, "products": [{"plugin": "A", "target": "A", "format": "clap", "path": str((b / "A.clap").resolve())}]}))
+            prods, _, mans = g.product_bundles(t.root, build="build-tune")
+            self.assertEqual([p[0].name for p in prods], ["A.clap"]); self.assertEqual(mans, ["gsdf-products-Release.json"])
+            self.assertEqual(g.product_bundles(t.root)[2], [], "the default stays build/")
+            dest = t.root / "dest"; saved = g.install_destinations
+            g.install_destinations = lambda: {"clap": str(dest)}
+            try:
+                with redirect_stdout(io.StringIO()): n = g.kit_install(t.root, build="build-tune")
+            finally: g.install_destinations = saved
+            self.assertEqual(n, 1); self.assertTrue((dest / "A.clap").exists())
+            args = g.build_parser().parse_args(["kit", "install", "--build", "build-tune"]); self.assertEqual(args.build, "build-tune")
+        finally: t.cleanup()
+
+    def test_settings_and_preset_defaults(self):
+        self.assertEqual(g.SET["tune_source"][1], "src/plugin.cpp"); self.assertEqual(g.SET["tune_build"][1], "")
+        cfg = json.loads((ROOT / ".claude/skills/gsdf-templates/presets/plugin/config.json").read_text())
+        self.assertEqual(cfg["tune_source"], "src/plugin.cpp")
+        self.assertIn("-DGSDF_TUNING=ON", cfg["tune_build"]); self.assertIn("gsdf kit install --build build-tune", cfg["tune_build"])
+        for ig in (ROOT / ".gitignore", ROOT / "plugin-kit/framework/sdk/cmake/templates/gitignore.in"):
+            self.assertIn("build-tune/", ig.read_text()); self.assertIn("tuning/status.txt", ig.read_text())
+
+    # ---- bake (task 2)
+    VALUES = {"duck_attack_ms": 7.3, "duck_release_ms": 333.3333}
+
+    def test_bake_text_writes_round_trip_floats_marked(self):
+        new, moves = g.tune_bake_text(CPP_TABLE, self.VALUES, "03", "2026-12-11")
+        rows = g.tuning_rows(new)
+        for (name, val, *_), want in zip(rows, (7.3, 333.3333)):
+            self.assertRegex(val, r"[.e]"); self.assertEqual(f32(float(val)), f32(want), name)
+        self.assertEqual([m[0] for m in moves], ["duck_attack_ms", "duck_release_ms"])
+        lines = new.splitlines()
+        for i, l in enumerate(lines):
+            if l.strip().startswith('{"duck_'): self.assertEqual(lines[i - 1].strip(), "// set by ear, 2026-12-11, tuning session 03")
+        # every other byte unchanged: drop the added lines and the value text, compare
+        stripped = "\n".join(l for l in lines if "set by ear" not in l)
+        self.assertEqual(re.sub(r'(\{"duck_\w+", )[^,]+f,', r"\1X,", stripped), re.sub(r'(\{"duck_\w+", )[^,]+f,', r"\1X,", CPP_TABLE.rstrip("\n")))
+        self.assertIn("{\"duck_attack_ms\", 7.3f, 0.1f, 100.0f, \"ms\"},", new)
+
+    def test_bake_whole_numbers_get_a_point_and_old_marks_are_replaced(self):
+        new, _ = g.tune_bake_text(CPP_TABLE, {"duck_release_ms": 400}, "03", "2026-12-11")
+        self.assertIn('{"duck_release_ms", 400.0f, 10.0f', new)
+        self.assertEqual(new.count("set by ear"), 1)
+        again, _ = g.tune_bake_text(new, {"duck_release_ms": 250}, "04", "2026-12-12")
+        self.assertEqual(again.count("set by ear"), 1); self.assertIn("// set by ear, 2026-12-12, tuning session 04", again)
+        self.assertNotIn("2026-12-11", again)
+        # an unmoved row (the file repeats plugin.cpp's own value) is left alone
+        same, moves = g.tune_bake_text(CPP_TABLE, {"duck_attack_ms": 5, "duck_release_ms": 400}, "03", "2026-12-11")
+        self.assertEqual([m[0] for m in moves], ["duck_release_ms"]); self.assertIn('{"duck_attack_ms", 5.0f,', same); self.assertEqual(same.count("set by ear"), 1)
+
+    def test_bake_round_trips_for_many_floats(self):
+        rnd = random.Random(7)
+        for _ in range(300):
+            v = rnd.choice((rnd.uniform(0.1, 100), rnd.uniform(10, 1000), 10 ** rnd.uniform(-1, 3)))
+            new, _ = g.tune_bake_text(CPP_TABLE.replace("0.1f, 100.0f", "0.0f, 100000.0f").replace("10.0f, 1000.0f", "0.0f, 100000.0f"), {"duck_release_ms": v}, "01", "2026-12-11")
+            got = [r for r in g.tuning_rows(new) if r[0] == "duck_release_ms"][0][1]
+            self.assertEqual(f32(float(got)), f32(v), (v, got))
+
+    def baked(self, values_json, cpp=CPP_TABLE):
+        t = self.project(cpp=cpp); t.cli("tune", "start", "01")
+        vf = self.tdir(t) / "values.json"; vf.write_text(vf.read_text().replace("{}", values_json))
+        return t, vf
+
+    def test_bake_cli_writes_resets_logs_and_says_next(self):
+        t, vf = self.baked('{"duck_attack_ms": 7.3, "duck_release_ms": 333.3333}')
+        try:
+            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0, out)
+            cpp = (t.root / "src" / "plugin.cpp").read_text(); self.assertIn("// set by ear, %s, tuning session 01" % time.strftime("%Y-%m-%d"), cpp)
+            self.assertTrue(out.rstrip().endswith("next: gsdf rebuild installs the release build"), out)
+            self.assertEqual(g.tune_values_read(vf.read_text()), {}); self.assertIn("(plugin.cpp: 7.3)", vf.read_text())
+            log = t.cli("iter", "list", "01")[1]; self.assertIn("tune: baked duck_attack_ms 5 → 7.3, duck_release_ms 120 → 333.3333", log); self.assertIn("into src/plugin.cpp", log)
+            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0); self.assertIn("nothing to bake", out)
+        finally: t.cleanup()
+
+    def test_bake_nothing_and_out_of_range(self):
+        t, vf = self.baked("{}")
+        try:
+            before = (t.root / "src" / "plugin.cpp").read_bytes()
+            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0); self.assertIn("nothing to bake", out)
+            vf.write_text(vf.read_text().replace("{}", '{"duck_attack_ms": 5.0}')); code, out = t.cli("tune", "bake", "01"); self.assertIn("nothing to bake", out)
+            vf.write_text(vf.read_text().replace('{"duck_attack_ms": 5.0}', '{"duck_attack_ms": 7, "duck_release_ms": 5000}'))
+            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 1); self.assertIn("duck_release_ms", out); self.assertIn("5000", out)
+            self.assertEqual((t.root / "src" / "plugin.cpp").read_bytes(), before)
+        finally: t.cleanup()
+
+    def test_bake_restores_plugin_cpp_when_the_read_back_differs(self):
+        t, vf = self.baked('{"duck_attack_ms": 7.3}')
+        saved = g.f32_text
+        try:
+            before = (t.root / "src" / "plugin.cpp").read_bytes(); vbefore = vf.read_bytes()
+            g.f32_text = lambda x: saved(x)[:-1]          # drops the last digit
+            a = g.build_parser().parse_args(["tune", "bake", "01"]); buf = io.StringIO()
+            with redirect_stdout(buf):
+                with self.assertRaises(g.GsdfError) as e: g.cmd_tune(t.pl, a)
+            self.assertIn("does not read back", str(e.exception))
+            self.assertEqual((t.root / "src" / "plugin.cpp").read_bytes(), before); self.assertEqual(vf.read_bytes(), vbefore, "the values stay")
+        finally: g.f32_text = saved; t.cleanup()
 
 
 if __name__ == "__main__":

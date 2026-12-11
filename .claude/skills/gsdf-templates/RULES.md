@@ -19,7 +19,8 @@ The rules marked **[gate]** are enforced by `gsdf`; the rest are checked at the 
    rewritten or golden file regenerated in the same change as the code it judges. Protected files
    change only with the user's OK. **[gate]** `gsdf protect`, `gsdf verify`.
 6. **No constant without a source.** Every tuning number cites a spec, a measurement or a
-   derivation in a comment next to it. "Tuned", "empirical", "fudge", "provisional" are flags.
+   derivation in a comment next to it. "Tuned", "empirical", "fudge", "provisional" are flags. A value the owner chose by listening,
+   written by `gsdf tune bake`, has the source `set by ear, <date>, tuning session N`.
 7. **No special case for one scenario.** No branch on one host, sample rate, block size, device,
    browser, file name or count to make a symptom go away. If the general code can't handle the
    case, the general code is wrong.

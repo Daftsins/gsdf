@@ -16,6 +16,10 @@ P1. **Match a reference by measuring how it works, not by tuning until it nulls.
        the structure is wrong. Write it down as a finding, don't loosen the threshold.
     6. Fitting is allowed only for an identified mechanism, with a held-out fixture (another
        rate, level or material) that must also pass; the fixtures are recorded beside the constant.
+    Tuning a *designed* sound by ear is not the fitting P1 forbids: the owner listens in a tuning
+    session and picks a value, and it is cited `set by ear, <date>, tuning session N`. Fitting numbers
+    until a reference nulls is still not allowed; P1 governs matching a reference. A set-by-ear value
+    never changes a reference recording without the owner's OK (P5).
 P2. **Prove it at every point it ships at**: 44.1/48/96 kHz, block sizes including 1 and odd
     sizes, at least three input levels, and a parameter sweep. One rate, one level or an
     impulse-only null proves nothing about the others.

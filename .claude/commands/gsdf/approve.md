@@ -8,6 +8,8 @@ Phase: `$ARGUMENTS` (default: current)
 
 **0. Confirm.** `gsdf next` must say `iterate N` (or the user named N). Otherwise say what state
 the phase is in and stop: this command commits. Then `gsdf phase start N approve`.
+In a plugin project, if `gsdf tune values` shows moved values not yet baked, ask whether to bake
+them (`/gsdf:tune N`, `gsdf tune bake N`) or drop them before verifying.
 
 **1. Verify.** `gsdf verify N --plans` runs every plan's shell checks and only the steps for the areas
 the phase touched. It lists each skipped step with its reason; a step that ran and failed blocks.

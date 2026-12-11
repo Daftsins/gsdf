@@ -1,6 +1,8 @@
 {
   "ui_first": true,
   "rebuild": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release && gsdf kit install",
+  "tune_source": "src/plugin.cpp",
+  "tune_build": "{ [ -d build-tune ] || cmake -B build-tune -DCMAKE_BUILD_TYPE=Release -DGSDF_TUNING=ON; } && cmake --build build-tune --config Release && gsdf kit install --build build-tune",
   "verify": {
     "build": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release",
     "test": "ctest --test-dir build -C Release --output-on-failure",

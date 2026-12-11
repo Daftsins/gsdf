@@ -38,8 +38,8 @@ description).
 
 **A plugin is one `src/plugin.cpp` on the SDK** (presets/plugin-core/CORE-BLUEPRINT.md): its stages
 are the SDK's blocks (`<gsdf/blocks.h>`) wired as a `gsdf::BlockGraph`,
-its tuning values plain constants in it. The plugin never reads a tuning file and buyers get a built plugin, never a
-tuning or config file. Never add an
+numbers worth tuning by ear marked in one `kTuning` table. Only a dev build reads a tuning
+file; every other build is the constant. A plugin's workflow is execute → iterate → `/gsdf:tune` → approve. Buyers get a built plugin, never a tuning or config file. Never add an
 engine, a patch format or wrappers around SDK parts. A private core is optional: only when the
 user has their own DSP (e.g. hardware modelling), look or licensing to keep from the public. If
 `gsdf core` shows one, the plugin calls its parts like SDK parts; if the user wants one and has

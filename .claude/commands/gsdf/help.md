@@ -1,5 +1,5 @@
 ---
-description: The GSDF loop and its 14 commands
+description: The GSDF loop and its 15 commands
 effort: low
 allowed-tools: [Bash]
 ---
@@ -9,8 +9,8 @@ Print this, and nothing else.
 ```
 GSDF 2.0 — Get Shit Done Fast
 
-  /gsdf:discuss N → /gsdf:plan N → /gsdf:execute N → [iterate] → "approved"
-     optional        1 planner      1 agent per plan   inline      review + one commit
+  /gsdf:discuss N → /gsdf:plan N → /gsdf:execute N → [iterate] → [tune] → "approved"
+     optional        1 planner      1 agent per plan   inline      plugins: by ear   review + one commit
 
   /gsdf:new-project     Any project: plugin, mac app, website or anything else.
                         Researches first, asks with a recommendation, writes the roadmap.
@@ -18,6 +18,7 @@ GSDF 2.0 — Get Shit Done Fast
   /gsdf:plan [N]        Break the phase into plans.
   /gsdf:execute [N]     Run the plans, check them, rebuild, then iterate mode.
   /gsdf:iterate [N]     Back into iterate mode after /clear.
+  /gsdf:tune [N]        Plugins: tune the sound by ear, live, then bake it in.
   /gsdf:approve [N]     Verify, root-cause review, one commit, next phase.
   /gsdf:quick "<task>"  A one-off job outside the phase, one commit.
   /gsdf:progress        Where things stand. --next runs the next step.

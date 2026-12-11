@@ -21,6 +21,8 @@ until approve; `gsdf iter log` keeps a recoverable snapshot of each step.
 Never a whole suite or a whole `config.json` verify step: approve runs the steps for the areas
 you touched, and the full suite runs at milestone close (or `gsdf verify --full`).
 
+**Plugins:** sound changes by ear go through `/gsdf:tune N`.
+
 **Rebuild before every "try it".** `gsdf rebuild` builds and installs. The user is never told to
 run a command; a failed rebuild is yours to fix first. Then one line: what you did and what to
 try. With `plain_language` on, no file names or jargon.

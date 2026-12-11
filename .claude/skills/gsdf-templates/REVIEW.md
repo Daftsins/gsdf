@@ -12,6 +12,7 @@ cause rather than fixing one, and the fix that removes the cause. No style comme
 2. **Unexplained constants.** A new or changed tuning number, timeout, offset, gain, threshold
    or retry count with no source (spec, measurement or derivation) in a comment beside it.
    Words like "tuned", "empirical", "fudge", "magic", "provisional", "seems to work" are flags.
+   The comment `set by ear, <date>, tuning session N` (written by `gsdf tune bake`) is a source.
 3. **Moved gates.** A threshold or tolerance loosened; a test skipped, disabled, deleted,
    marked expected-fail or made to catch and ignore; an assertion weakened; an expected value
    rewritten or a golden/reference file regenerated in the same change as the code it judges;

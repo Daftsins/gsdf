@@ -11,3 +11,8 @@ plugin-kit/tools/
 
 # The code editor's clangd index.
 .cache/
+
+# gsdf tune: the tuning (dev) build, and the plugin's own answer about what it last read (the values and
+# saved versions are the session's record and stay tracked).
+/build-tune/
+tuning/status.txt

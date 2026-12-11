@@ -68,7 +68,7 @@ class Docs(unittest.TestCase):
     def test_files_exist(self):
         names = {f.stem for f in COMMANDS}
         self.assertEqual(names, {"approve", "auto", "cfg", "discuss", "execute", "help", "iterate", "new-project",
-                                 "pause", "plan", "progress", "quick", "resume", "update"})
+                                 "pause", "plan", "progress", "quick", "resume", "tune", "update"})
         self.assertTrue(BLOCK.exists())
         self.assertFalse((CL / "skills" / "gsdf-templates" / "FINDINGS.template.md").exists())
         self.assertTrue((CL / "skills" / "gsdf-templates" / "REVIEW.md").exists())
@@ -167,6 +167,74 @@ class WhatRunsWhen(unittest.TestCase):
             self.assertIn(need, t)
         self.assertRegex(t, r"(?s)## 1\. Layout.*FULL-VERIFY\.json.*milestones/<name>/.*## 2\.")
         self.assertNotIn("default 900 s", t)
+
+
+class TuningSource(unittest.TestCase):
+    """REQ-63: "set by ear, <date>, tuning session N" is a source; tuned and empirical still flag."""
+    SRC = "set by ear, <date>, tuning session N"
+
+    def words(self, rel):
+        return " ".join((CL / rel).read_text().split())
+
+    def flag_words(self):
+        """The flag words REVIEW.md's 'Unexplained constants' item quotes."""
+        text = (CL / "skills/gsdf-templates/REVIEW.md").read_text()
+        item = " ".join(text[text.index("2. **Unexplained constants.**"):text.index("\n3. ")].split())
+        return [w.lower() for w in re.findall(r'"([a-z]+)"', item)]
+
+    def review_flags(self, comment):
+        if "set by ear," in comment and "tuning session" in comment:
+            return False
+        return any(w in comment.lower() for w in self.flag_words())
+
+    def test_rules_name_the_source(self):
+        self.assertIn(self.SRC, self.words("skills/gsdf-templates/RULES.md"))
+
+    def test_review_accepts_it_and_still_flags(self):
+        t = self.words("skills/gsdf-templates/REVIEW.md")
+        self.assertIn(self.SRC, t)
+        for w in ("tuned", "empirical"):
+            self.assertIn(w, self.flag_words())
+
+    def test_plugin_rules_say_how_it_differs_from_p1(self):
+        t = self.words("skills/gsdf-templates/presets/plugin/RULES.md")
+        self.assertIn("set by ear", t)
+        self.assertRegex(t, r"(?i)by ear[^.]*P1|P1[^.]*by ear")
+        self.assertIn("P5", t)
+
+    def test_the_flag_helper_can_fail(self):
+        self.assertTrue(self.review_flags("// tuned by ear"))
+        self.assertTrue(self.review_flags("// empirical"))
+        self.assertFalse(self.review_flags("// set by ear, 2026-12-11, tuning session 03"))
+
+
+class TuneStep(unittest.TestCase):
+    """REQ-59/64: /gsdf:tune exists and every doc a plugin maker meets describes the step."""
+    def text(self, rel):
+        return (ROOT / rel).read_text()
+
+    def test_command(self):
+        t = self.text(".claude/commands/gsdf/tune.md")
+        self.assertIn('argument-hint: "[N]"', t)
+        self.assertLessEqual(len(t.split()), 350)
+
+    def test_help_lists_it_between_iterate_and_approved(self):
+        t = self.text(".claude/commands/gsdf/help.md")
+        self.assertIn("/gsdf:tune", t)
+        self.assertRegex(t, r"\[iterate\][^\n]*\[tune\][^\n]*approved")
+
+    def test_docs_mention_it(self):
+        for rel in (".claude/commands/gsdf/iterate.md", ".claude/commands/gsdf/approve.md", ".claude/commands/gsdf/new-project.md",
+                    ".claude/skills/gsdf-templates/presets/plugin/PRESET.md"):
+            self.assertIn("/gsdf:tune", self.text(rel), rel)
+
+    def test_sdk_docs_describe_it(self):
+        for rel in ("plugin-kit/framework/skills/gsdf-sdk/SKILL.md", "plugin-kit/framework/sdk/docs/guides/tuning.md"):
+            t = self.text(rel)
+            for need in ("gsdf::TuningValue", "GSDF_TUNING", "set by ear"):
+                self.assertIn(need, t, rel)
+        self.assertNotIn("reads no tuning file and the release bakes nothing in",
+                         self.text("plugin-kit/framework/skills/gsdf-sdk/SKILL.md"))
 
 
 if __name__ == "__main__":
