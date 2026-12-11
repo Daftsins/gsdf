@@ -2775,6 +2775,23 @@ def commit_dir(cmd, cwd):
             return str(here)
     return None
 
+def command_end(text):
+    """Index where the first command in `text` ends: its first &&, ||, ;, | or newline outside quotes and $( … )."""
+    q, depth, i = None, 0, 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == "\\" and q == '"': i += 2; continue
+            if c == q: q = None
+            elif q == '"' and text.startswith("$(", i): depth += 1; i += 2; continue
+            elif q == '"' and c == ")" and depth: depth -= 1
+        elif c in "'\"": q = c
+        elif text.startswith("$(", i): depth += 1; i += 2; continue
+        elif c == ")" and depth: depth -= 1
+        elif not depth and (text.startswith(("&&", "||"), i) or c in ";|\n"): return i
+        i += 1
+    return len(text)
+
 def commit_message(cmd):
     """Every message part of a `git commit` command, joined like git joins them (blank line
     between -m parts). Reading only the first -m let `-m subject -m 'Co-Authored-By: …'` through."""
@@ -2783,7 +2800,9 @@ def commit_message(cmd):
     if not seg: return None
     rest = seg.group(1)
     hd = re.search(r"<<-?\s*'?(\w+)'?\n(.*?)\n\s*\1", rest, re.S)
-    if hd: return hd.group(2).strip()
+    # A heredoc is the message only when it feeds this commit (-m "$(cat <<EOF …)", -F - <<EOF): it starts before the
+    # commit command ends. One in a later command (`… && cat > notes.md <<EOF`) was read as the message (2026-12-11).
+    if hd and hd.start() < command_end(rest): return hd.group(2).strip()
     try: toks = shlex.split(rest, posix=True)
     except ValueError: return rest          # unparseable: judge the raw text, stricter not looser
     parts, i = [], 0

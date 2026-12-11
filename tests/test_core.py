@@ -647,7 +647,10 @@ class Gates(unittest.TestCase):
             cases = [('git commit -m "x\n\nCo-Authored-By: Claude"', 2), ("git commit -m 'fix the knob' -m 'Co-Authored-By: Claude <noreply@anthropic.com>'", 2),
                      ("git commit -m \"$(cat <<'EOF'\nfix the knob\n\nCo-Authored-By: Claude\nEOF\n)\"", 2), ("git commit -m 'fix the knob, faster meters'", 0),
                      ("git add .claude/agents && git commit -m 'agents get shorter'", 0), ("git commit --message='Fixed it'", 2),
-                     ("git commit -m'feat: x'", 2), ("git commit --amend --no-edit", 0), ("git status", 0)]
+                     ("git commit -m'feat: x'", 2), ("git commit --amend --no-edit", 0), ("git status", 0),
+                     # 2026-12-11: a heredoc in a LATER command is not the commit's message
+                     ("git commit -q -m \"gsdf 2.3.1\" && git tag v2.3.1 && cat > notes.md <<'EOF'\n## Changed\n- two\nEOF", 0),
+                     ("git commit -F - <<'EOF'\nfix the knob\n\nCo-Authored-By: Claude\nEOF", 2)]
             for cmd, want in cases:
                 r = subprocess.run([sys.executable, str(BIN), "hook", "commit"], input=json.dumps({"cwd": str(t.root), "tool_input": {"command": cmd}}), capture_output=True, text=True)
                 self.assertEqual(r.returncode, want, cmd)
