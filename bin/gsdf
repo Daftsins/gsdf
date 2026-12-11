@@ -327,6 +327,12 @@ def route(pl, ph=None):
     if st[p.id] in ("unplanned", "planned"):
         held = wait_problems(pl, p)        # work already under way is never stopped by a wait
         if held: return ("waiting", p, "; ".join(held))
+    if st[p.id] == "blocked":
+        # Name the plan and both ways on: a wrong plan is re-planned; one the owner accepts as it is (an outside
+        # blocker) is marked replaced, its summary kept (report #3514: only re-planning was offered).
+        x = next(x for x in plans_of(p) if x.status in ("blocked", "partial"))
+        why = ('%s-%s is %s: /gsdf:plan %s re-plans it, or if the owner accepts it as it is: gsdf plans %s --supersede %s-%s --why "<the owner\'s reason>"'
+               % (p.id, x.id, x.status, p.id, p.id, p.id, x.id))
     return (VERB[st[p.id]], p, why)
 
 
@@ -434,7 +440,8 @@ def parse_plan(path, phase_id):
             kind = kind.group(1) if kind else "shell"
             # read the command from the ORIGINAL text: blanking hid inline code inside it
             s0 = m.start(2) + vm.start(2); cmd = body[s0:s0 + len(vm.group(2))].strip()
-            if "<automated>" in cmd: p.errors.append("line %d: legacy <automated> inside <verify> — gsdf migrate" % k.line)
+            if re.search(r"<automated>|<human-check>|&(amp|lt|gt|quot|#39);", cmd):
+                p.errors.append("line %d: 1.x leftover (<automated>, <human-check> or an escaped &amp;) inside <verify> — gsdf migrate" % k.line)
             if kind not in ("shell", "agent"): p.errors.append("line %d: verify kind %r is not shell or agent" % (k.line, kind))
             k.verifies.append((kind, cmd))
         k.fails_when = tagged(inner, "fails_when")
@@ -492,7 +499,7 @@ def waves(pls):
 def cmd_next(pl, a):
     v, p, why = route(pl)
     print(v if not p else "%s %s" % (v, p.id))
-    if a.why or v == "waiting": print("(%s)" % why)
+    if a.why or v in ("waiting", "blocked"): print("(%s)" % why)
 
 def cmd_phase_list(pl):
     ms = mstate(pl)
@@ -586,6 +593,25 @@ def wc_exact_refuse(cmd):
     if cmd and WC_EXACT.search(cmd):
         raise GsdfError("this check matches `wc` output exactly, but macOS's wc pads the count with spaces, so it can never "
                         "pass there: compare as a number ([ $(… | wc -l) -eq N ]) or trim it (| tr -d ' ')")
+
+LEGACY_ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'"), ("&amp;", "&"))   # &amp; last
+def legacy_verify_clean(text):
+    """A 1.x plan's <verify> blocks as 2.0 checks: each <automated>cmd</automated> becomes its own <verify>, each
+    <human-check>what</human-check> a <verify kind="agent">, and 1.x's XML-escaped entities are decoded (2.0 plans
+    write a plain && in a check). Text outside <verify> blocks is untouched; a clean plan comes back unchanged."""
+    def unesc(c):
+        for a, b in LEGACY_ENTITIES: c = c.replace(a, b)
+        return c
+    def rep(m):
+        attrs, inner = m.group(1) or "", m.group(2)
+        if not re.search(r"<automated>|<human-check>|&(amp|lt|gt|quot|#39);", inner): return m.group(0)
+        cmds = re.findall(r"<automated>(.*?)</automated>", inner, re.S)
+        checks = re.findall(r"<human-check>(.*?)</human-check>", inner, re.S)
+        rest = re.sub(r"<automated>.*?</automated>|<human-check>.*?</human-check>", "", inner, flags=re.S).strip()
+        out = ["<verify%s>%s</verify>" % (attrs, unesc(c.strip())) for c in cmds + ([rest] if rest else [])]
+        out += ['<verify kind="agent">%s</verify>' % unesc(c.strip()) for c in checks]
+        return "\n".join(out)
+    return re.sub(r"<verify(\s[^>]*)?>(.*?)</verify>", rep, text, flags=re.S)
 
 def cmd_lint(pl, p):
     """The gates a plan must pass before an executor sees it. Executed plans are history."""
@@ -1157,6 +1183,20 @@ def cmd_red(pl, ref):
     if weak: sys.exit(1)
 
 def quick_log(pl, name): return pl / "quick" / name / "ITERATIONS.md"
+TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.test\.[^/]+$")
+def fix_area(files):
+    """The code a fix touched, for the third-fix stop: test files are not the area (every fix touches them), and
+    `file:function` narrows a large file (report #42b9: one 2700-line CLI made every fix the same area)."""
+    return {f for f in files if not TEST_PATH.search(f.split(":", 1)[0])}
+
+def fix_areas_overlap(a, b):
+    """Two fixes share an area when a file:function matches exactly, or a bare file covers the other's file:function."""
+    a, b = fix_area(a), fix_area(b)
+    for x in a:
+        for y in b:
+            if x == y or (":" not in x and y.split(":", 1)[0] == x) or (":" not in y and x.split(":", 1)[0] == y): return True
+    return False
+
 def fix_entries(pl):
     out = []
     srcs = [(p.id, iter_lines(p)) for p in phases(pl)]
@@ -1190,7 +1230,7 @@ def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
     if ms.get("fix"): raise GsdfError("a fix is already open (%s) — finish it with `gsdf fix done`, re-point a wrong check with `gsdf fix check`, or `gsdf fix abandon \"<why>\"`" % ms["fix"]["symptom"])
     files = {f.strip() for f in (files or "").split(",") if f.strip()}
     if not files: raise GsdfError("--files is required: the area this fix will touch (it is how repeat fixes are caught)")
-    prior = [e for e in fix_entries(pl) if e[2] & files]
+    prior = [e for e in fix_entries(pl) if fix_areas_overlap(e[2], files)]
     if len(prior) >= 2 and not reviewed:
         print("STOP — this is fix #%d in the same area:" % (len(prior) + 1))
         for _, l, _ in prior[-4:]: print("  " + l[:220])
@@ -1691,13 +1731,12 @@ def migrate_content(pl):
             acts.append(("phase %s: marked SKIPPED in ROADMAP — write %s-SKIPPED.md" % (p, p),
                          lambda d=d, p=p: write(d / ("%s-SKIPPED.md" % p), "# Skipped\n\n(migrated)\n")))
         for f in sorted(d.glob("*-PLAN.md")):
-            if "<automated>" in read(f) and not Path(str(f).replace("-PLAN.md", "-SUMMARY.md")).exists():
-                def unwrap(f=f):
-                    def rep(m):
-                        cmds = re.findall(r"<automated>(.*?)</automated>", m.group(1), re.S)
-                        return "\n".join("<verify>%s</verify>" % c.strip() for c in cmds) if cmds else m.group(0)
-                    write(f, re.sub(r"<verify>(.*?)</verify>", rep, read(f), flags=re.S))
-                acts.append(("%s: unwrap legacy <automated> verify commands" % f.name, unwrap))
+            # Every plan, executed or not: approve's `verify --plans` runs executed plans' checks too (reports
+            # #7d8c, #8a92, #df2b: only plans without a SUMMARY were unwrapped).
+            t = read(f); clean = legacy_verify_clean(t)
+            if clean != t:
+                acts.append(("%s: 1.x verify leftovers (<automated>, <human-check>, escaped &amp;) to 2.0 checks" % f.name,
+                             lambda f=f, clean=clean: write(f, clean)))
         for f in sorted(d.glob("*-SUMMARY.md")):
             st = str(frontmatter(read(f))[0].get("status") or "")
             if st not in SUMMARY_STATUS:
@@ -2974,7 +3013,7 @@ def build_parser():
     fss = fx.add_subparsers(dest="sub", metavar="<sub>", required=True)
     s = fss.add_parser("start", help="reproduce first: the check must fail now"); s.add_argument("symptom", nargs="+")
     s.add_argument("--check", required=True, help='a command that fails because of the bug, or "agent:<what you hear/see>"')
-    s.add_argument("--files", required=True, help="the area this fix touches, comma separated"); s.add_argument("--phase"); s.add_argument("--reviewed", help="what the root-cause review with the user decided")
+    s.add_argument("--files", required=True, help="the area this fix touches, comma separated: files, or file:function in a large file; tests don't count"); s.add_argument("--phase"); s.add_argument("--reviewed", help="what the root-cause review with the user decided")
     s = fss.add_parser("done", help="the check passes; log cause and family"); s.add_argument("--cause", required=True); s.add_argument("--family", required=True); s.add_argument("--files")
     s = fss.add_parser("check", help="re-point an open fix whose check was wrong; the new check must fail now"); s.add_argument("check"); s.add_argument("--why", required=True)
     fss.add_parser("abandon", help="end an open fix without a fix, with the reason").add_argument("why", nargs="+")

@@ -20,7 +20,7 @@ problems too.
 | `plan N` | "Next: `/gsdf:discuss N` (optional), then `/gsdf:plan N`." With `gsdf cfg auto` on: "`/gsdf:auto` builds the rest on its own." |
 | `execute N` | "Next: `/gsdf:execute N`." |
 | `iterate N` | "Phase N is built and waiting on you: `/gsdf:iterate N`." |
-| `blocked N` | Name the blocked plan from `gsdf plans N` and say: "A blocked plan means the plan was wrong: `/gsdf:plan N` re-plans it." Never route a blocked phase into iterate mode. |
+| `blocked N` | Name the blocked plan from `gsdf plans N` and say: "A blocked plan means the plan was wrong: `/gsdf:plan N` re-plans it." If the owner accepts it as it is (an outside blocker), `gsdf next` gives the `--supersede` line. Never route a blocked phase into iterate mode. |
 | `waiting N` | Say what it waits for (the line under `gsdf next`): "Phase N starts once <project> phase M is approved; run `/gsdf:progress` there." |
 | `milestone-done` | "Every phase is done. `/gsdf:progress --next` closes the milestone." |
 

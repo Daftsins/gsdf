@@ -565,6 +565,29 @@ class Gates(unittest.TestCase):
                                    "--reviewed", "one focus owner in the shared core")[0], 0)
         finally: t.cleanup()
 
+    def test_third_fix_area_ignores_tests_and_reads_file_function(self):
+        # Report #42b9 (2026-12-11): three unrelated fixes in one 2700-line CLI stopped as "the design is wrong" because
+        # the area was the whole file, and every fix also named tests/test_core.py. Tests are not the area; a fix
+        # can name `file:function`, and only the same function (or a bare file against it) overlaps.
+        self.assertTrue(g.fix_areas_overlap({"ui/focus.cpp"}, {"ui/focus.cpp", "tests/focus_test.cpp"}))
+        self.assertFalse(g.fix_areas_overlap({"bin/gsdf:tune_range", "tests/test_core.py"}, {"bin/gsdf:cmd_verify_full", "tests/test_core.py"}))
+        self.assertTrue(g.fix_areas_overlap({"bin/gsdf:tune_range"}, {"bin/gsdf:tune_range"}))
+        self.assertTrue(g.fix_areas_overlap({"bin/gsdf"}, {"bin/gsdf:tune_range"}), "a bare file still covers its functions")
+        self.assertFalse(g.fix_areas_overlap({"tests/test_core.py"}, {"tests/test_core.py", "src/a.cpp"}))
+
+    def test_blocked_names_the_plan_and_both_ways_on(self):
+        # Report #3514: a partial the owner had accepted (an outside blocker) kept the phase 'blocked' with only
+        # "re-plan it" on offer; --supersede already moves it on, but nothing said so.
+        t = Tree(order=["01"])
+        try:
+            t.plan("01"); g.write(g.find(t.pl, "01").dir / "01-01-SUMMARY.md", "---\nstatus: partial\n---\n# S\n")
+            code, out = t.cli("next")
+            self.assertIn("blocked 01", out); self.assertIn("01-01 is partial", out)
+            self.assertIn('gsdf plans 01 --supersede 01-01 --why "<the owner', out)
+            t.cli("plans", "01", "--supersede", "01-01", "--why", "owner accepted: the kit is not released yet")
+            self.assertNotIn("blocked", t.cli("next")[1])
+        finally: t.cleanup()
+
     def test_commit_hook_reads_every_message_part(self):
         t = Tree(order=["01"])
         try:
@@ -924,6 +947,24 @@ class Migrate(unittest.TestCase):
             code, out = t.cli("migrate", "--apply")
             self.assertNotEqual(code, 0, out); self.assertIn("CONFLICT", out)
             self.assertEqual(t.snapshot(), before, "a conflict changes nothing")
+        finally: t.cleanup()
+
+    def test_legacy_verify_leftovers_are_cleaned_in_every_plan(self):
+        # Reports #7d8c, #8a92, #df2b (a 1.x project, 2026-12): migrate unwrapped <automated> only in plans with no SUMMARY,
+        # left <human-check> inside <verify> and kept 1.x's escaped &amp;&amp;, so `verify --plans` ran them as broken shell.
+        t = Tree(order=["17"])
+        try:
+            t.plan("17"); d = g.find(t.pl, "17").dir
+            body = PLAN.format(ph="17", pp="01", deps="[]").replace(
+                "<verify>test -f src/17_01.txt</verify>",
+                "<verify><automated>test -d src &amp;&amp; test -f src/17_01.txt</automated>\n<human-check>listen: no click</human-check></verify>")
+            g.write(d / "17-01-PLAN.md", body); g.write(d / "17-01-SUMMARY.md", "---\nstatus: complete\n---\n")
+            code, out = t.cli("migrate", "--apply"); self.assertEqual(code, 0, out)
+            text = (d / "17-01-PLAN.md").read_text()
+            self.assertIn("<verify>test -d src && test -f src/17_01.txt</verify>", text)
+            self.assertIn('<verify kind="agent">listen: no click</verify>', text)
+            for left in ("<automated>", "<human-check>", "&amp;"): self.assertNotIn(left, text)
+            self.assertIn("nothing to migrate", t.cli("migrate")[1], "idempotent")
         finally: t.cleanup()
 
     def test_1x_project_becomes_clean(self):

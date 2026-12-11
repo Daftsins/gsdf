@@ -40,7 +40,7 @@ fix without the root cause:
 
 1. **Reproduce.** Write a check that fails *because of* the bug: a command, or
    `agent:<what you hear or see>` when only the editor, an MCP tool or ears can show it.
-   `gsdf fix start "<symptom>" --phase N --check "<cmd or agent:…>" --files a,b`
+   `gsdf fix start "<symptom>" --phase N --check "<cmd or agent:…>" --files a,b` (`file:function` in a big file; tests don't count)
    It refuses a check that already passes: write a better one.
 2. **Find the mechanism.** Read the code and trace the bad value back to where it starts.
    Change one thing at a time to test a theory. "Seems" or "maybe" is not a cause yet.
