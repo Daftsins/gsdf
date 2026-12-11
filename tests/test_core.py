@@ -266,6 +266,37 @@ class PlanParser(unittest.TestCase):
         self.assertIn("08-07: depends_on 08-06 — no such plan", out)
         self.assertIn("08-01: depends_on 06-01, which has not been executed", out)
 
+    def test_lint_refuses_an_exact_match_on_wc_output(self):
+        # 2026-12 report: `wc -l | grep -qx 3` can never pass on macOS (BSD wc pads the count with spaces), and its
+        # red run "failed as it should" for that reason. Lint names it; an unquoted or trimmed count passes.
+        for cmd, bad in (("ls src | wc -l | grep -qx 3", True), ('[ "$(ls src | wc -l)" = "3" ]', True),
+                         ("test \"$(wc -l < f)\" = 2", True), ("[ $(ls src | wc -l) -eq 3 ]", False),
+                         ("ls src | wc -l | tr -d ' ' | grep -qx 3", False), ("test -f src/x", False)):
+            t = Tree(order=["06"])
+            try:
+                t.plan("06", body=PLAN.format(ph="06", pp="01", deps="[]").replace("test -f src/06_01.txt", cmd.replace("&", "&amp;").replace("<", "&lt;")))
+                buf = io.StringIO()
+                try:
+                    with redirect_stdout(buf): g.cmd_lint(t.pl, g.find(t.pl, "06"))
+                except SystemExit: pass
+                self.assertEqual("pads the count" in buf.getvalue(), bad, "%s\n%s" % (cmd, buf.getvalue()))
+                # the same check is refused wherever gsdf takes one: a verify step and a fix gate check
+                code, out = t.cli("cfg", "verify.count", cmd); self.assertEqual(code != 0 and "pads the count" in out, bad, out)
+            finally: t.cleanup()
+
+    def test_cfg_protected_lists_and_adds(self):
+        # report #dcf8: `gsdf protect status` said to add "protected" to config.json by hand; cfg had no such setting.
+        t = Tree(order=["06"])
+        try:
+            code, out = t.cli("protect", "status"); self.assertIn("gsdf cfg protected add", out)
+            g.write(t.root / "th.json", "1")
+            self.assertNotEqual(t.cli("cfg", "protected", "add", "nope.json")[0], 0, "a file that does not exist")
+            code, out = t.cli("cfg", "protected", "add", "th.json"); self.assertEqual(code, 0, out)
+            self.assertEqual(g.config(t.pl)["protected"], ["th.json"])
+            self.assertIn("th.json", t.cli("cfg", "protected")[1])
+            code, out = t.cli("cfg", "protected", "remove", "th.json"); self.assertNotEqual(code, 0); self.assertIn("owner", out)
+        finally: t.cleanup()
+
     def test_corpus(self):
         root = os.environ.get("GSDF_CORPUS")
         if not root: self.skipTest("set GSDF_CORPUS=<dir> to parse every real PLAN.md under it")
@@ -411,6 +442,18 @@ class Limits(unittest.TestCase):
             self.assertTrue(pids, "the unit never started")
             self.assertEqual(left, [], "detached leftover survived the step: %s" % left)
         finally: t.cleanup()
+    def test_rebuild_keeps_what_it_started_after_a_normal_end(self):
+        # 2026-12-11 report: a project's rebuild starts `nohup php artisan serve &` and must leave it serving; clearing
+        # the group after a normal end (right for checks) killed it. A build that installs may start a server.
+        t = self.tree({"rebuild": "(%s) >/dev/null 2>&1 & while [ ! -s pids ]; do sleep 0.05; done; echo up" % self.UNIT})
+        try:
+            code, out = t.cli("rebuild"); self.assertEqual(code, 0, out)
+            pids = [int(x) for x in (t.root / "pids").read_text().split()]
+            time.sleep(0.3)
+            self.assertEqual(self.alive(pids), pids, "the server the rebuild started is gone")
+        finally:
+            for pid in self.alive([int(x) for x in (t.root / "pids").read_text().split()] if (t.root / "pids").exists() else []): os.kill(pid, signal.SIGKILL)
+            t.cleanup()
     def test_grandchild_through_a_nested_shell(self):
         self.named(*self.run_case("""bash -c 'bash -c "%s; echo done"'""" % self.UNIT))
     def test_child_ignoring_sigterm(self):
@@ -755,6 +798,32 @@ class Commands(unittest.TestCase):
             log = next((t.pl / "quick").iterdir()) / "ITERATIONS.md"
             self.assertIn("FIX: x broke", log.read_text())
             self.assertEqual(len(g.fix_entries(t.pl)), 1, "quick-task fixes count toward the third-fix stop")
+        finally: t.cleanup()
+
+    def test_a_fix_with_a_wrong_check_can_be_repointed_or_abandoned(self):
+        # Reports #b49a and two more (2026-12): an open fix whose --check was itself wrong could never close, and it
+        # blocked every later fix gate. `fix check` re-points it (the new check must fail now); `fix abandon` ends it.
+        t = Tree(order=["01"])
+        try:
+            t.approve("01"); t.cli("quick", "tool")
+            g.write(t.root / "bug", "1")
+            self.assertEqual(t.cli("fix", "start", "x", "broke", "--check", "test -f never-made", "--files", "bin/x")[0], 0)
+            code, out = t.cli("fix", "check", "test -f never-made-2", "--why", "too short"); self.assertNotEqual(code, 0, "--why needs a reason")
+            code, out = t.cli("fix", "check", "true", "--why", "the old check named a renamed account")
+            self.assertNotEqual(code, 0); self.assertIn("PASSES now", out)
+            code, out = t.cli("fix", "check", "test ! -f bug", "--why", "the old check named a renamed account"); self.assertEqual(code, 0, out)
+            (t.root / "bug").unlink()
+            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
+            self.assertEqual(code, 0, out)
+            log = (next((t.pl / "quick").iterdir()) / "ITERATIONS.md").read_text()
+            self.assertIn("check: test ! -f bug", log); self.assertIn("re-pointed from `test -f never-made`: the old check named a renamed account", log)
+            self.assertEqual(t.cli("fix", "start", "y", "broke", "--check", "test -f never-made", "--files", "bin/y")[0], 0)
+            self.assertNotEqual(t.cli("fix", "abandon", "no")[0], 0, "abandon needs a reason")
+            code, out = t.cli("fix", "abandon", "the symptom came from a stale build, not code"); self.assertEqual(code, 0, out)
+            self.assertNotIn("open fix", t.cli("state")[1])
+            log = (next((t.pl / "quick").iterdir()) / "ITERATIONS.md").read_text()
+            self.assertIn("ABANDONED FIX: y broke | why: the symptom came from a stale build, not code", log)
+            self.assertEqual(len(g.fix_entries(t.pl)), 1, "an abandoned fix is not a fix")
         finally: t.cleanup()
 
     def test_fix_gate_follows_the_quick_task_in_progress_not_the_unplanned_next_phase(self):

@@ -48,7 +48,8 @@ fix without the root cause:
    code, other rates, hosts or inputs) and fix those too.
    Then run the tests next to what you changed, not the whole suite; approve runs that.
 4. `gsdf fix done --cause "<the mechanism>" --family "<where else it could live, what you checked>"`
-   It runs the check again; it must pass now.
+   It runs the check again; it must pass now. A check that was itself wrong: `gsdf fix check "<new>" --why "<what was wrong>"`
+   (it must fail now). Not a defect after all: `gsdf fix abandon "<why>"`.
 
 **Exit 3 from `gsdf fix start`** means this is the third fix in the same area: the design is
 wrong, not the last patch. Stop. Show the user the earlier fixes, say what they have in common

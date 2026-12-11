@@ -578,6 +578,15 @@ def from_sdk_errors(body):
     return ["'## %s' item %r names no SDK piece in backticks (a gsdf:: name, <gsdf/…> header or gsdf_* helper) and no `searched: <queries> — nothing`" % (FROM_SDK, i.strip())
             for i in items if not (SDK_USED.search(i) or SDK_NONE.search(i))]
 
+# A check that matches wc's count as text: piped straight into an exact grep, or a quoted $(… wc …) compared with =.
+# BSD wc (macOS) right-aligns the count in a padded field (`      3`), so such a check never passes there (2026-12 report).
+WC_EXACT = re.compile(r"\bwc\s+-[lcwm]+[^|;&\n]*\|\s*grep\s+(?:-\w*x|(?:-\w+\s+)+-x)|\"\$\([^)]*\bwc\s+-[lcwm][^)]*\)\"\s*==?\s")
+
+def wc_exact_refuse(cmd):
+    if cmd and WC_EXACT.search(cmd):
+        raise GsdfError("this check matches `wc` output exactly, but macOS's wc pads the count with spaces, so it can never "
+                        "pass there: compare as a number ([ $(… | wc -l) -eq N ]) or trim it (| tr -d ' ')")
+
 def cmd_lint(pl, p):
     """The gates a plan must pass before an executor sees it. Executed plans are history."""
     allph = {x.id: x for x in phases(pl)}
@@ -618,6 +627,9 @@ def cmd_lint(pl, p):
                 if kind != "shell" or not cmd: continue
                 rc, rout, _, _ = run_limited(["bash", "-n", "-c", cmd], TOOL_QUERY_TIMEOUT)
                 if rc: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (rout.strip().splitlines() or ["?"])[-1]))
+                if WC_EXACT.search(cmd): bad.append("%s: task %r verify matches `wc` output exactly, but macOS's wc pads the count with "
+                                                    "spaces, so it can never pass there: compare as a number ([ $(… | wc -l) -eq N ]) "
+                                                    "or trim it (| tr -d ' ')" % (n, k.name))
         if kit and not KIT_SKILL_RE.search(x.body) and any(SDK_CODE.search(f) for f in x.files):
             bad.append("%s: writes SDK code (%s) but never points its builder at the kit's `%s` skill — add to its tasks: "
                        "follow the `%s` skill (.claude/skills/%s/SKILL.md) and look up every SDK name with its MCP tools or llms-full.txt"
@@ -892,11 +904,13 @@ def _install_handlers():
         try: signal.signal(sg, _on_stop_signal)
         except ValueError: pass          # not the main thread
 
-def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, capture=True, merge=True):
+def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, capture=True, merge=True, keep=False):
     """Run a command in its own process group with a time limit; returns (code, output, secs, stopped).
     On the limit the whole group gets SIGTERM, then SIGKILL after STOP_GRACE_S; after a normal end the
-    group is cleared too, so nothing the command started keeps running. Output is stdout+stderr
-    (merge=False: stdout only). capture=False lets the command write to this terminal."""
+    group is cleared too, so nothing a check started keeps running. keep=True leaves what a command started after
+    its normal end: a build that installs may start a server it means to keep (rebuild, the tuning build; a report of
+    2026-12-11 had `php artisan serve` killed). Output is stdout+stderr (merge=False: stdout only). capture=False lets
+    the command write to this terminal."""
     _install_handlers()
     t0 = time.monotonic()
     kw = {"shell": shell, "cwd": cwd, "env": env, "start_new_session": True,
@@ -915,6 +929,7 @@ def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, c
             try: data = proc.communicate(timeout=STOP_GRACE_S)[0] or b""     # bounded: an unbounded read is the bug
             except subprocess.TimeoutExpired as e2: data = e2.output or e.output or b""
         else:
+            if keep: return proc.returncode, data.decode("utf-8", "replace"), time.monotonic() - t0, False
             try: os.killpg(pgid, signal.SIGKILL)         # clear a leftover that outlived the command
             except (ProcessLookupError, PermissionError): pass
     finally: _LIVE.pop(pgid, None)
@@ -927,8 +942,8 @@ def spawn_detached(args, timeout):
     subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, env=env)
 
-def run_quiet(cmd, root, log, timeout):
-    code, out, secs, stopped = run_limited(cmd, timeout, shell=True, cwd=root)
+def run_quiet(cmd, root, log, timeout, keep=False):
+    code, out, secs, stopped = run_limited(cmd, timeout, shell=True, cwd=root, keep=keep)
     write(log, "$ %s\n%s%s" % (cmd, out, "\n[stopped at its %d s limit]\n" % timeout if stopped else ""))
     return code, out, int(secs), stopped
 
@@ -1172,7 +1187,7 @@ def fix_home(pl, arg):
 def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
     p, quick = fix_home(pl, arg)
     ms = mstate(pl)
-    if ms.get("fix"): raise GsdfError("a fix is already open (%s) — finish it with `gsdf fix done` first" % ms["fix"]["symptom"])
+    if ms.get("fix"): raise GsdfError("a fix is already open (%s) — finish it with `gsdf fix done`, re-point a wrong check with `gsdf fix check`, or `gsdf fix abandon \"<why>\"`" % ms["fix"]["symptom"])
     files = {f.strip() for f in (files or "").split(",") if f.strip()}
     if not files: raise GsdfError("--files is required: the area this fix will touch (it is how repeat fixes are caught)")
     prior = [e for e in fix_entries(pl) if e[2] & files]
@@ -1183,6 +1198,7 @@ def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
               "review WITH THE USER: what do these fixes have in common, what single change removes the\n"
               "whole class? Then rerun with --reviewed \"<what the review decided>\".")
         sys.exit(3)
+    wc_exact_refuse(check)
     if check.startswith("agent:"):
         print("check is an agent/ear check: confirm out loud that you reproduced it before changing anything")
     else:
@@ -1205,8 +1221,15 @@ def cmd_fix_done(pl, cause, family, more_files):
         code, out, _, stopped = run_quiet(fx["check"], pl.parent, pl / "logs" / "fix-done.log", setting(pl, "verify_timeout"))
         if code: raise GsdfError("the check still fails (%s) — the fix is not done:\n%s" % ("stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "exit %d" % code, fail_excerpt(out, 12)))
     files = sorted(set(fx["files"]) | {f.strip() for f in (more_files or "").split(",") if f.strip()})
-    line = "FIX: %s | cause: %s | family: %s | check: %s%s [%s]" % (
-        fx["symptom"], cause, family, fx["check"], (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
+    line = "FIX: %s | cause: %s | family: %s | check: %s%s%s [%s]" % (
+        fx["symptom"], cause, family, fx["check"], fix_repoints(fx), (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
+    print("fix logged in %s" % fix_close(pl, fx, line))
+
+def fix_repoints(fx):
+    return "".join(" | re-pointed from `%s`: %s" % (r["check"], r["why"]) for r in fx.get("repointed") or [])
+
+def fix_close(pl, fx, line):
+    """Write the fix's closing line where it lives (its quick task or phase) and clear the open fix; returns where."""
     if not fx.get("quick") and not (find(pl, fx["phase"]).dir if fx.get("phase") else None):
         # Recorded against a phase that has no folder (fix_home before 2026-12-10 allowed it): log it where the work
         # is now, by fix_home's own rules, rather than crash with the fix stuck open.
@@ -1220,11 +1243,34 @@ def cmd_fix_done(pl, cause, family, more_files):
         else:
             p = find(pl, fx["phase"]); iter_log(p, line); where = "%s-ITERATIONS.md" % p.id
         ms = mstate(pl); ms.pop("fix", None); save_mstate(pl, ms)
-    print("fix logged in %s" % where)
+    return where
+
+def cmd_fix_check(pl, check, why):
+    """Re-point an open fix whose check was itself wrong (reports of 2026-12: a renamed account, a BSD `wc` pad): the
+    new check must fail now, as at fix start, and the old one is kept in the log with why it was replaced."""
+    ms = mstate(pl); fx = ms.get("fix") or die("no open fix — `gsdf fix start` first")
+    if len(why.split()) < 4: raise GsdfError("--why must say what was wrong with the old check")
+    wc_exact_refuse(check)
+    if not check.startswith("agent:"):
+        code, out, _, stopped = run_quiet(check, pl.parent, pl / "logs" / "fix-check.log", setting(pl, "verify_timeout"))
+        if code == 0: raise GsdfError("the new check PASSES now, so it does not reproduce the bug. Write one that fails because of it.")
+        print("reproduced (%s)" % ("check stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "check exits %d" % code))
+    with locked(pl):
+        ms = mstate(pl); fx = ms["fix"]
+        fx["repointed"] = (fx.get("repointed") or []) + [{"check": fx["check"], "why": why}]; fx["check"] = check
+        save_mstate(pl, ms)
+    print("fix check re-pointed; the fix is still open")
+
+def cmd_fix_abandon(pl, why):
+    """End an open fix without a fix (the symptom was not a defect, or the work moved): logged, and not counted as a fix."""
+    ms = mstate(pl); fx = ms.get("fix") or die("no open fix — nothing to abandon")
+    if len(why.split()) < 4: raise GsdfError("say why the fix is abandoned (at least four words)")
+    line = "ABANDONED FIX: %s | why: %s | check: %s%s" % (fx["symptom"], why, fx["check"], fix_repoints(fx))
+    print("fix abandoned; logged in %s" % fix_close(pl, fx, line))
 
 def cmd_protect(pl, a):
     files = as_list(config(pl).get("protected"))
-    if not files: raise GsdfError('no protected files — add e.g. "protected": ["tests/thresholds.json"] to config.json')
+    if not files: raise GsdfError("no protected files — gsdf cfg protected add <file>… (e.g. tests/thresholds.json)")
     root = pl.parent
     def hashes(): return {r: hashlib.sha256((root / r).read_bytes()).hexdigest() if (root / r).is_file() else "missing" for r in files}
     if a.action == "status":
@@ -1277,7 +1323,7 @@ def cmd_rebuild(pl):
     c = setting(pl, "rebuild")
     if not c: raise GsdfError('nothing to rebuild with. Set it: gsdf cfg rebuild "<command that builds and installs>"')
     warn_cloud(pl.parent)
-    code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", REBUILD_TIMEOUT)
+    code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", REBUILD_TIMEOUT, keep=True)
     if code:
         print(fail_excerpt(out, 15)); print("rebuild FAILED (%s, %ds) — full log: .planning/logs/rebuild.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
     print("rebuilt and installed (%ds)" % secs); return 0
@@ -1324,6 +1370,7 @@ def cfg_verify(pl, key, value):
         save_config(pl, cfg); return print("verify.%s = %s" % (name, step_text(v[name])))
     if r == "remove": v.pop(name, None); save_config(pl, cfg); return print("verify.%s removed" % name)
     m = re.match(r"^(agent|skip):\s*(.+)$", r, re.S)
+    if not m: wc_exact_refuse(r)
     old = v.get(name)
     if m: v[name] = {m.group(1): m.group(2).strip()}
     elif isinstance(old, dict) and "run" in old: v[name] = dict(old, run=r)           # a new command keeps the step's paths and milestone flag
@@ -1347,15 +1394,33 @@ def cfg_preset(pl, value):
     save_config(pl, cfg)
     print("preset = %s%s" % (r, " (added %s)" % ", ".join(added) if added else ""))
 
+def cfg_protected(pl, value):
+    """`gsdf cfg protected` lists the never-loosen files; `add <file…>` adds existing files and relocks. Taking a file off
+    the list loosens a gate (rule 5): that is the owner's call, not a setting."""
+    files = as_list(config(pl).get("protected"))
+    if not value: return print("\n".join(files) or "(no protected files: gsdf cfg protected add <file>…)")
+    op, rest = value[0], [x for x in value[1:] if x.strip()]
+    if op == "remove": raise GsdfError("taking a file off the protected list loosens a gate (rule 5): only with the owner's OK, by editing the list with them")
+    if op != "add" or not rest: raise GsdfError("gsdf cfg protected [add <file>…]")
+    for f in rest:
+        if not (pl.parent / f).is_file(): raise GsdfError("%s is not a file in this project" % f)
+    cfg = config(pl, strict=True); cfg["protected"] = files + [f for f in rest if f not in files]; save_config(pl, cfg)
+    want = json.loads(read(pl / "protected.lock") or "{}")
+    for f in rest: want[f] = hashlib.sha256((pl.parent / f).read_bytes()).hexdigest()
+    write(pl / "protected.lock", json.dumps(want, indent=2) + "\n")
+    print("protected: %s" % ", ".join(cfg["protected"]))
+
 def cmd_cfg(pl, a):
     if a.key == "verify" or (a.key or "").startswith("verify."): return cfg_verify(pl, a.key, a.value)
     if a.key == "preset": return cfg_preset(pl, a.value)
+    if a.key == "protected": return cfg_protected(pl, a.value)
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
             sh = ("set" if v else "(none)") if k in ("rebuild", "tune_build") else ("on" if v is True else "off" if v is False else str(v))
             print("%-20s %-8s %s" % (k, sh, h))
         print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
+        print("%-20s %-8s %s" % ("protected", len(as_list(config(pl).get("protected"))), "never-loosen files: gsdf cfg protected [add <file>…]"))
         print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
         return print("\nchange one: gsdf cfg <setting> <value>")
     k = a.key
@@ -2799,7 +2864,7 @@ def cmd_tune(pl, a):
         c = setting(pl, "tune_build")
         if not c: raise GsdfError('nothing to build the tuning build with. Set it: gsdf cfg tune_build "<command that builds it with -DGSDF_TUNING=ON and installs it>"')
         rows = tf.rows(); warn_cloud(pl.parent)
-        code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "tune-build.log", REBUILD_TIMEOUT)
+        code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "tune-build.log", REBUILD_TIMEOUT, keep=True)
         if code:
             print(fail_excerpt(out, 15)); print("tune build FAILED (%s, %ds) — full log: .planning/logs/tune-build.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
         if not tf.values.exists(): write(tf.values, tune_values_text(rows, {}))
@@ -2905,12 +2970,14 @@ def build_parser():
     v = add("milestone", "close the finished milestone: runs gsdf verify --full, refuses on a failure, then archives the roadmap and phases")
     v.add_subparsers(dest="sub", metavar="<sub>", required=True).add_parser("close", help="close it").add_argument("name", nargs="+")
     add("red", "before work: prove a plan's checks fail (e.g. gsdf red 03-02)").add_argument("plan")
-    fx = add("fix", "root-cause fix gate: start | done")
+    fx = add("fix", "root-cause fix gate: start | done | check | abandon")
     fss = fx.add_subparsers(dest="sub", metavar="<sub>", required=True)
     s = fss.add_parser("start", help="reproduce first: the check must fail now"); s.add_argument("symptom", nargs="+")
     s.add_argument("--check", required=True, help='a command that fails because of the bug, or "agent:<what you hear/see>"')
     s.add_argument("--files", required=True, help="the area this fix touches, comma separated"); s.add_argument("--phase"); s.add_argument("--reviewed", help="what the root-cause review with the user decided")
     s = fss.add_parser("done", help="the check passes; log cause and family"); s.add_argument("--cause", required=True); s.add_argument("--family", required=True); s.add_argument("--files")
+    s = fss.add_parser("check", help="re-point an open fix whose check was wrong; the new check must fail now"); s.add_argument("check"); s.add_argument("--why", required=True)
+    fss.add_parser("abandon", help="end an open fix without a fix, with the reason").add_argument("why", nargs="+")
     pr = add("protect", "never-loosen files: lock | status | accept"); pr.add_argument("action", choices=["lock", "status", "accept"]); pr.add_argument("reason", nargs="?")
     it = add("iter", "iterate log: start | log | list | count")
     iss = it.add_subparsers(dest="sub", metavar="<sub>", required=True)
@@ -3019,6 +3086,8 @@ def main(argv):
             if a.sub == "skip": return cmd_phase_skip(pl, p, " ".join(a.reason))
         if c == "fix":
             if a.sub == "start": return cmd_fix_start(pl, a.phase, " ".join(a.symptom), a.check, a.files, a.reviewed)
+            if a.sub == "check": return cmd_fix_check(pl, a.check, a.why)
+            if a.sub == "abandon": return cmd_fix_abandon(pl, " ".join(a.why))
             return cmd_fix_done(pl, a.cause, a.family, a.files)
         if c == "iter":
             p = find(pl, a.phase)
