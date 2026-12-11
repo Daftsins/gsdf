@@ -775,6 +775,21 @@ class Commands(unittest.TestCase):
             self.assertFalse((t.root / "bugs.jsonl").exists())
         finally: t.cleanup()
 
+    def test_a_deferred_item_can_be_settled(self):
+        # The deferred list could only grow (2026-12-11: items settled long ago or retired with the Bench stayed).
+        t = Tree(order=["01"])
+        try:
+            t.cli("defer", "phone", "layout", "later"); t.cli("defer", "tablet", "layout", "later")
+            self.assertNotEqual(t.cli("defer", "--done", "layout", "--how", "shipped in quick 012")[0], 0, "two items match: refuse")
+            self.assertNotEqual(t.cli("defer", "--done", "watch", "--how", "shipped in quick 012")[0], 0, "nothing matches")
+            self.assertNotEqual(t.cli("defer", "--done", "phone")[0], 0, "--how is required")
+            code, out = t.cli("defer", "--done", "phone", "--how", "shipped in quick 012"); self.assertEqual(code, 0, out)
+            st = (t.pl / "STATE.md").read_text()
+            dfr = g.section(st, "Deferred")
+            self.assertNotIn("phone layout", dfr); self.assertIn("tablet layout", dfr)
+            self.assertIn("settled: phone layout later — shipped in quick 012", g.section(st, "Decisions"))
+        finally: t.cleanup()
+
     def test_long_commands_never_block_readers(self):
         t = Tree(order=["01"])
         try:

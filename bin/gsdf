@@ -1338,9 +1338,29 @@ def state_append(pl, head, line):
     write(f, re.sub(r"\n{3,}", "\n\n", t))
 
 LIST_WORDS = ("list", "show", "ls")
+def cmd_defer_done(pl, words, how):
+    """Settle the one deferred item whose text holds `words`: it leaves ## Deferred and a line saying how it was settled
+    goes to ## Decisions. The list could only grow before (2026-12-11)."""
+    if len(how.split()) < 3: raise GsdfError('say what settled it: gsdf defer --done <words> --how "<what settled it>"')
+    with locked(pl):
+        f = pl / "STATE.md"; t = read(f)
+        m = re.search(r"^#{1,4}[ \t]*Deferred[ \t]*$", t, re.M | re.I)
+        if not m: raise GsdfError("STATE.md has no ## Deferred section")
+        n = re.search(r"^#{1,4}[ \t]", t[m.end():], re.M); end = m.end() + (n.start() if n else len(t) - m.end())
+        lines = t[m.end():end].splitlines(keepends=True)
+        hits = [i for i, l in enumerate(lines) if l.startswith("- ") and words.lower() in l.lower()]
+        if not hits: raise GsdfError("no deferred item holds %r (gsdf defer list)" % words)
+        if len(hits) > 1: raise GsdfError("%d deferred items hold %r — use more of its words:\n%s" % (len(hits), words, "".join("  " + lines[i] for i in hits).rstrip()))
+        item = lines.pop(hits[0]).strip()
+        text = re.sub(r"^- \d{4}-\d{2}-\d{2} — ", "", item[2:] if not re.match(r"^- \d", item) else item)
+        write(f, t[:m.end()] + "".join(lines) + t[end:])
+    state_append(pl, "Decisions", "- %s — settled: %s — %s" % (date.today().isoformat(), text, how))
+    print("settled: %s" % text)
+
 def free_text(cmd, words):
     """note/defer/bug take free text, so `gsdf note list` once recorded a decision 'list'.
     One word is never a decision, a deferral or a bug report."""
+    if not " ".join(words).strip(): raise GsdfError("say what: gsdf %s \"<the whole sentence>\" (gsdf %s list shows them)" % (cmd, cmd))
     if len(" ".join(words).split()) == 1:          # words, not arguments: a quoted sentence is one argument
         if cmd == "bug": raise GsdfError("say what you ran, what you expected and what happened; open reports: gsdf bugs")
         raise GsdfError("one word is not a %s — write the whole sentence (gsdf %s list shows them)" % ("decision" if cmd == "note" else "deferral", cmd))
@@ -2985,7 +3005,8 @@ def build_parser():
     add("next", "the next step: plan|execute|iterate|blocked|waiting <id>, milestone-done or new-project").add_argument("--why", action="store_true", help="say which rule decided")
     add("state", "where things stand: next step, active phase, open fix, decisions")
     n = add("note", "record a decision in STATE.md"); n.add_argument("text", nargs="+")
-    n = add("defer", "record a deferred item in STATE.md"); n.add_argument("text", nargs="+")
+    n = add("defer", "record a deferred item in STATE.md; --done <words> --how \"<what settled it>\" removes one"); n.add_argument("text", nargs="*")
+    n.add_argument("--done", nargs="+", metavar="WORDS"); n.add_argument("--how", nargs="+")
     add("check", "every structural problem in .planning/, at once (exit 1 if any)")
     ph = add("phase", "phase position: list | dir | start | advance | skip | retire")
     pss = ph.add_subparsers(dest="sub", metavar="<sub>", required=True)
@@ -3096,6 +3117,7 @@ def main(argv):
     if c == "rules": return cmd_rules(pl)
     pl = pl or need()
     if c == "migrate": sys.exit(cmd_migrate(pl, a.apply))
+    if c == "defer" and a.done: return cmd_defer_done(pl, " ".join(a.done), " ".join(a.how or []))
     if c in ("note", "defer") and " ".join(a.text).strip().lower() in LIST_WORDS:
         return print(section(read(pl / "STATE.md"), "Decisions" if c == "note" else "Deferred") or "(none)")
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the
