@@ -1401,24 +1401,36 @@ def state_append(pl, head, line):
     write(f, re.sub(r"\n{3,}", "\n\n", t))
 
 LIST_WORDS = ("list", "show", "ls")
-def cmd_defer_done(pl, words, how):
-    """Settle the one deferred item whose text holds `words`: it leaves ## Deferred and a line saying how it was settled
-    goes to ## Decisions. The list could only grow before (2026-12-11)."""
-    if len(how.split()) < 3: raise GsdfError('say what settled it: gsdf defer --done <words> --how "<what settled it>"')
+def state_take(pl, head, words, what):
+    """Remove from STATE.md's ## <head> the one item whose text holds `words`; returns its text without the date."""
     with locked(pl):
         f = pl / "STATE.md"; t = read(f)
-        m = re.search(r"^#{1,4}[ \t]*Deferred[ \t]*$", t, re.M | re.I)
-        if not m: raise GsdfError("STATE.md has no ## Deferred section")
+        m = re.search(r"^#{1,4}[ \t]*%s[ \t]*$" % head, t, re.M | re.I)
+        if not m: raise GsdfError("STATE.md has no ## %s section" % head)
         n = re.search(r"^#{1,4}[ \t]", t[m.end():], re.M); end = m.end() + (n.start() if n else len(t) - m.end())
         lines = t[m.end():end].splitlines(keepends=True)
         hits = [i for i, l in enumerate(lines) if l.startswith("- ") and words.lower() in l.lower()]
-        if not hits: raise GsdfError("no deferred item holds %r (gsdf defer list)" % words)
-        if len(hits) > 1: raise GsdfError("%d deferred items hold %r — use more of its words:\n%s" % (len(hits), words, "".join("  " + lines[i] for i in hits).rstrip()))
+        if not hits: raise GsdfError("no %s holds %r (gsdf %s list)" % (what, words, "defer" if what.startswith("deferred") else "note"))
+        if len(hits) > 1: raise GsdfError("%d %ss hold %r — use more of its words:\n%s" % (len(hits), what, words, "".join("  " + lines[i] for i in hits).rstrip()))
         item = lines.pop(hits[0]).strip()
-        text = re.sub(r"^- \d{4}-\d{2}-\d{2} — ", "", item[2:] if not re.match(r"^- \d", item) else item)
         write(f, t[:m.end()] + "".join(lines) + t[end:])
-    state_append(pl, "Decisions", "- %s — settled: %s — %s" % (date.today().isoformat(), text, how))
+    return re.sub(r"^- (\d{4}-\d{2}-\d{2} — )?", "", item)
+
+def cmd_defer_done(pl, words, how):
+    """Settle the one deferred item whose text holds `words`: it leaves ## Deferred and a line saying how it was settled
+    goes to ## Settled (history; briefings read ## Decisions only). The list could only grow before (2026-12-11)."""
+    if len(how.split()) < 3: raise GsdfError('say what settled it: gsdf defer --done <words> --how "<what settled it>"')
+    text = state_take(pl, "Deferred", words, "deferred item")
+    state_append(pl, "Settled", "- %s — %s — %s" % (date.today().isoformat(), text, how))   # history, not a decision: briefings skip it
     print("settled: %s" % text)
+
+def cmd_note_retire(pl, words, why):
+    """Retire the one decision whose text holds `words` (it was replaced): it moves to ## Retired decisions, kept for
+    history, and briefings (gsdf context reads ## Decisions) no longer carry it (owner, 2026-12-11)."""
+    if len(why.split()) < 3: raise GsdfError('say what replaced it: gsdf note --retire <words> --why "<what replaced it>"')
+    text = state_take(pl, "Decisions", words, "decision")
+    state_append(pl, "Retired decisions", "- %s — retired: %s" % (re.sub(r"^DECISION:\s*", "", text), why))
+    print("retired: %s" % text)
 
 def free_text(cmd, words):
     """note/defer/bug take free text, so `gsdf note list` once recorded a decision 'list'.
@@ -3067,7 +3079,8 @@ def build_parser():
         return p
     add("next", "the next step: plan|execute|iterate|blocked|waiting <id>, milestone-done or new-project").add_argument("--why", action="store_true", help="say which rule decided")
     add("state", "where things stand: next step, active phase, open fix, decisions")
-    n = add("note", "record a decision in STATE.md"); n.add_argument("text", nargs="+")
+    n = add("note", "record a decision in STATE.md; --retire <words> --why \"<what replaced it>\" retires one"); n.add_argument("text", nargs="*")
+    n.add_argument("--retire", nargs="+", metavar="WORDS"); n.add_argument("--why", nargs="+")
     n = add("defer", "record a deferred item in STATE.md; --done <words> --how \"<what settled it>\" removes one"); n.add_argument("text", nargs="*")
     n.add_argument("--done", nargs="+", metavar="WORDS"); n.add_argument("--how", nargs="+")
     add("check", "every structural problem in .planning/, at once (exit 1 if any)")
@@ -3182,6 +3195,7 @@ def main(argv):
     pl = pl or need()
     if c == "migrate": sys.exit(cmd_migrate(pl, a.apply))
     if c == "defer" and a.done: return cmd_defer_done(pl, " ".join(a.done), " ".join(a.how or []))
+    if c == "note" and a.retire: return cmd_note_retire(pl, " ".join(a.retire), " ".join(a.why or []))
     if c in ("note", "defer") and " ".join(a.text).strip().lower() in LIST_WORDS:
         return print(section(read(pl / "STATE.md"), "Decisions" if c == "note" else "Deferred") or "(none)")
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the

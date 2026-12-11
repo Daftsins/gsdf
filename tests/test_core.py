@@ -821,7 +821,22 @@ class Commands(unittest.TestCase):
             st = (t.pl / "STATE.md").read_text()
             dfr = g.section(st, "Deferred")
             self.assertNotIn("phone layout", dfr); self.assertIn("tablet layout", dfr)
-            self.assertIn("settled: phone layout later — shipped in quick 012", g.section(st, "Decisions"))
+            self.assertIn("phone layout later — shipped in quick 012", g.section(st, "Settled"))
+            self.assertNotIn("phone layout", g.section(st, "Decisions"), "a settled item is history, not a decision for briefings")
+        finally: t.cleanup()
+
+    def test_a_replaced_decision_can_be_retired(self):
+        # Owner, 2026-12-11: decisions could only be added, so replaced ones (the Bench's) went on into every briefing.
+        t = Tree(order=["01"])
+        try:
+            t.cli("note", "DECISION: the Bench is a node map"); t.cli("note", "DECISION: knobs are bars")
+            self.assertNotEqual(t.cli("note", "--retire", "Bench")[0], 0, "--why is required")
+            self.assertNotEqual(t.cli("note", "--retire", "zebra", "--why", "the Bench left GSDF")[0], 0)
+            code, out = t.cli("note", "--retire", "node map", "--why", "the Bench left GSDF on 2026-12-10"); self.assertEqual(code, 0, out)
+            st = (t.pl / "STATE.md").read_text()
+            self.assertNotIn("node map", g.section(st, "Decisions")); self.assertIn("knobs are bars", g.section(st, "Decisions"))
+            self.assertIn("the Bench is a node map — retired: the Bench left GSDF on 2026-12-10", g.section(st, "Retired decisions"))
+            self.assertNotIn("node map", t.cli("context", "01")[1], "briefings carry live decisions only")
         finally: t.cleanup()
 
     def test_long_commands_never_block_readers(self):
