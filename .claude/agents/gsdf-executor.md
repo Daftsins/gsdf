@@ -37,7 +37,8 @@ installer: run in this project, it installs GSDF into it (note the plan's step u
 6. **Return only:** the status line, the `## Delivered` block, and the `## Deferred` bullets.
 
 **No commits.** Never `git add` or `git commit`; approve makes one commit for the phase. Run
-long builds in the background and wait once with Monitor; no poll-and-sleep loops.
+long builds in the background and wait once with Monitor; no poll-and-sleep loops. Never run the config's verify steps
+or a whole suite yourself: the orchestrator's `gsdf verify` runs them once after the last wave.
 
 ## Rules
 

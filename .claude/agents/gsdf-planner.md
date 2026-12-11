@@ -87,6 +87,8 @@ or drive the same app: merge them or make one depend on the other.
   before the work: `gsdf red` runs it first, and one that already passes is your bug.
   It must also still hold when the whole phase is done (approve reruns every plan's checks):
   never assert a state a later task removes ("exits 1 before X exists").
+- A task's verify runs only what proves that task: one test binary, a `ctest -R` filter, one test
+  file. Never a whole suite or a config verify step: `gsdf verify` runs those once after the last wave.
 - `## Try it`: what the user does after GSDF has rebuilt and installed it. Never a build step.
 - Settings and tooling go through gsdf: a verify step or the rebuild command is changed with
   `gsdf cfg verify.<step> "<command>"` / `gsdf cfg rebuild "<command>"`, never by editing

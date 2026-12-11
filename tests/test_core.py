@@ -297,6 +297,22 @@ class PlanParser(unittest.TestCase):
             code, out = t.cli("cfg", "protected", "remove", "th.json"); self.assertNotEqual(code, 0); self.assertIn("owner", out)
         finally: t.cleanup()
 
+    def test_lint_refuses_a_plan_check_that_reruns_a_verify_step(self):
+        # 2026-12-11: plan checks that ran `bash tests/test_sdk.sh` or the whole plugin build+ctest made every plan
+        # repeat the suite `gsdf verify` runs once after the last wave. A plan check proves its own task.
+        for cmd, bad in (("bash tests/test_sdk.sh", True), ("grep -q x f && bash tests/test_sdk.sh", True),
+                         ("bash tests/test_sdk.sh --only osc", False), ("test -f src/x", False)):
+            t = Tree(order=["06"])
+            try:
+                g.save_config(t.pl, {"verify": {"sdk": "bash tests/test_sdk.sh", "agentic": {"agent": "listen"}}})
+                t.plan("06", body=PLAN.format(ph="06", pp="01", deps="[]").replace("test -f src/06_01.txt", cmd.replace("&", "&amp;") if False else cmd))
+                buf = io.StringIO()
+                try:
+                    with redirect_stdout(buf): g.cmd_lint(t.pl, g.find(t.pl, "06"))
+                except SystemExit: pass
+                self.assertEqual("reruns the verify step" in buf.getvalue(), bad, "%s\n%s" % (cmd, buf.getvalue()))
+            finally: t.cleanup()
+
     def test_corpus(self):
         root = os.environ.get("GSDF_CORPUS")
         if not root: self.skipTest("set GSDF_CORPUS=<dir> to parse every real PLAN.md under it")

@@ -620,6 +620,13 @@ def cmd_lint(pl, p):
     if not pls: print("phase %s: no PLAN.md files — nothing to execute" % p.id); sys.exit(1)
     ids = {x.id for x in pls}
     bad = []
+    # A plan check proves its own task; a config verify step's whole command inside it reruns the suite that `gsdf
+    # verify` runs once after the last wave (2026-12-11: plans that ran tests/test_sdk.sh each repeated 4.5 minutes).
+    steps = {k: (st if isinstance(st, str) else st.get("run")) for k, st in (config(pl).get("verify") or {}).items()
+             if isinstance(st, str) or (isinstance(st, dict) and st.get("run"))}
+    def reruns_step(cmd):
+        parts = [x.strip() for x in re.split(r"&&|\|\||;|\n", cmd)]
+        return next((k for k, sc in steps.items() if sc.strip() in parts or sc.strip() == cmd.strip()), None)
     try: waves(pls)
     except GsdfError as e: bad.append("%s: %s" % (p.id, e))
     budget = 120000
@@ -653,6 +660,9 @@ def cmd_lint(pl, p):
                 if kind != "shell" or not cmd: continue
                 rc, rout, _, _ = run_limited(["bash", "-n", "-c", cmd], TOOL_QUERY_TIMEOUT)
                 if rc: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (rout.strip().splitlines() or ["?"])[-1]))
+                k_step = reruns_step(cmd)
+                if k_step: bad.append("%s: task %r verify reruns the verify step %r (the whole %s): prove the task with only its own "
+                                      "test (one binary, ctest -R, one file); gsdf verify runs %r once after the last wave" % (n, k.name, k_step, k_step, k_step))
                 if WC_EXACT.search(cmd): bad.append("%s: task %r verify matches `wc` output exactly, but macOS's wc pads the count with "
                                                     "spaces, so it can never pass there: compare as a number ([ $(… | wc -l) -eq N ]) "
                                                     "or trim it (| tr -d ' ')" % (n, k.name))
