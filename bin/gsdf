@@ -1022,11 +1022,41 @@ def reuse_passed(cmd, passed):
         else: out.append(x)
     return " && ".join(out), reused
 
+def tree_fingerprint(root):
+    """What a check can see of the project, as one hash: HEAD, the uncommitted diff and every untracked, not-ignored
+    file's path and bytes, with .planning/ left out (gsdf's own notes change while a phase is approved). None outside
+    git or when git fails: then nothing is reused."""
+    rc, head, _, _ = run_limited(["git", "rev-parse", "HEAD"], GIT_TIMEOUT, cwd=root, merge=False)
+    if rc: return None
+    rc, diff, _, _ = run_limited(["git", "diff", "HEAD", "--binary", "--", ".", ":!.planning"], GIT_TIMEOUT, cwd=root, merge=False)
+    if rc: return None
+    rc, new, _, _ = run_limited(["git", "ls-files", "-o", "--exclude-standard", "-z", "--", ".", ":!.planning"], GIT_TIMEOUT, cwd=root, merge=False)
+    if rc: return None
+    h = hashlib.sha256((head + "\0" + diff).encode("utf-8", "surrogateescape"))
+    for rel in sorted(x for x in new.split("\0") if x):
+        f = Path(root) / rel
+        h.update(b"\0" + rel.encode()); h.update(f.read_bytes() if f.is_file() and not f.is_symlink() else b"")
+    return h.hexdigest()
+
+PASSED_CACHE = "verify-passed.json"      # {command: {"fp": tree fingerprint, "at": when}} of `gsdf verify` passes
+
 class VerifyRun:
-    """The counters of one verify run: `passed` holds commands (and && parts) that passed in it."""
-    def __init__(self):
+    """The counters of one verify run: `passed` holds commands (and && parts) that passed in it. With `fp` (the tree
+    fingerprint) a command that passed on this same tree in an earlier run is reported, not run again (2026-12-11:
+    execute's verify and approve's ran the same steps on the same tree)."""
+    def __init__(self, pl=None, reuse=False):
         self.fails = self.pending = self.ran = self.ok = 0
         self.skipped = {"paths": 0, "milestone": 0}; self.passed = set(); self.failed = []; self.waiting = []
+        self.pl = pl; self.fp = tree_fingerprint(pl.parent) if (pl and reuse) else None
+        self.cache = json.loads(read(pl / PASSED_CACHE) or "{}") if self.fp else {}
+    def unchanged(self, cmd):
+        r = self.cache.get(cmd.strip())
+        return r["at"] if self.fp and isinstance(r, dict) and r.get("fp") == self.fp else None
+    def remember(self, cmd):
+        if not self.fp: return
+        with locked(self.pl):
+            c = json.loads(read(self.pl / PASSED_CACHE) or "{}"); c[cmd.strip()] = {"fp": self.fp, "at": now()}
+            write(self.pl / PASSED_CACHE, json.dumps(c, indent=1) + "\n")
 
 def verify_steps(pl, v, rec, changed, full, run, hint):
     """Run (or skip, or list) every step of `v`. `full` ignores paths and the milestone flag; `rec` holds the
@@ -1045,8 +1075,10 @@ def verify_steps(pl, v, rec, changed, full, run, hint):
         cmd = s if isinstance(s, str) else (s.get("run") if isinstance(s, dict) else None)
         if not isinstance(cmd, str) or not cmd.strip():
             run.fails += 1; run.failed.append(k); print("FAIL %s: not a command (%r) — use a string, {\"run\":…}, {\"agent\":…} or {\"skip\":…}" % (k, s)); continue
+        at = run.unchanged(cmd)
+        if at: run.ran += 1; run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd)); print("PASS %s (unchanged since %s)" % (k, at)); continue
         code, out, secs, stopped = run_quiet(cmd, root, pl / "logs" / ("verify-%s.log" % k), setting(pl, "verify_timeout")); run.ran += 1
-        if code == 0: run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd)); print("PASS %s (%ds)" % (k, secs))
+        if code == 0: run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd)); run.remember(cmd); print("PASS %s (%ds)" % (k, secs))
         elif stopped: run.fails += 1; run.failed.append(k); print("FAIL %s: stopped at its %d s limit (verify_timeout) — full log: .planning/logs/verify-%s.log\n%s" % (k, to, k, fail_excerpt(out)))
         else: run.fails += 1; run.failed.append(k); print("FAIL %s (exit %d, %ds) — full log: .planning/logs/verify-%s.log\n%s" % (k, code, secs, k, fail_excerpt(out)))
 
@@ -1059,10 +1091,14 @@ def verify_plan_checks(pl, p, run, qualify=False):
         for k in x.tasks:
             for i, (kind, cmd) in enumerate(k.verifies):
                 if kind != "shell": print("AGENT plan %s: %s — performed by the executor, see its summary" % (pid, cmd[:80])); continue
+                at = run.unchanged(cmd)
+                if at:
+                    run.ran += 1; run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd))
+                    print("PASS plan %s: %s (unchanged since %s)" % (pid, cmd[:80], at)); continue
                 rcmd, reused = reuse_passed(cmd, run.passed)
                 code, out, secs, stopped = run_quiet(rcmd, root, pl / "logs" / ("verify-%s-%s-%d.log" % (p.id, x.id, i)), setting(pl, "verify_timeout")); run.ran += 1
                 if code == 0:
-                    run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd))
+                    run.ok += 1; run.passed.update([cmd.strip()] + and_chain(cmd)); run.remember(cmd)
                     print("PASS plan %s: %s%s" % (pid, cmd[:80], " (passed earlier in this run: %s)" % "; ".join(r[:40] for r in reused) if reused else ""))
                 elif stopped: run.fails += 1; run.failed.append("plan " + pid); print("FAIL plan %s: stopped at its %d s limit (verify_timeout): %s\n%s" % (pid, to, cmd[:80], fail_excerpt(out, 15)))
                 else: run.fails += 1; run.failed.append("plan " + pid); print("FAIL plan %s (exit %d): %s\n%s" % (pid, code, cmd[:80], fail_excerpt(out, 15)))
@@ -1077,13 +1113,13 @@ def verify_finish(pl, run, label):
     if run.pending: print("verify: shell steps pass, %d agent step(s) still to record" % run.pending); return 3
     return 0
 
-def cmd_verify(pl, p, plans=False):
+def cmd_verify(pl, p, plans=False, fresh=False):
     cfg = config(pl); root = pl.parent
     v = cfg.get("verify") or {}
     rec = json.loads(read(p.f("VERIFY.json")) or "{}") if p.dir else {}
     if not v and not plans:
         print("NONE CONFIGURED — config.json has no `verify` steps. Nothing can be proven about phase %s." % p.id); return 2
-    run = VerifyRun(); changed = None
+    run = VerifyRun(pl, reuse=not fresh); changed = None
     if any(isinstance(s, dict) and s.get("paths") for s in v.values()):
         changed, why = changed_files(root)
         if changed is None: print("every step runs: %s" % why)
@@ -3026,6 +3062,7 @@ def build_parser():
     v = add("verify", "run every verify step; exit 0 pass, 1 fail, 2 none configured, 3 agent steps pending")
     v.add_argument("phase", nargs="?"); v.add_argument("--plans", action="store_true", help="also run every plan's shell checks")
     v.add_argument("--full", action="store_true", help="the whole suite: every step whatever its paths, milestone-only ones too (plan checks are not replayed)")
+    v.add_argument("--fresh", action="store_true", help="run every step even if it passed on this same tree before")
     v = add("verify-record", "record an agent verify step's result"); v.add_argument("key"); v.add_argument("result", choices=["pass", "fail"]); v.add_argument("note", nargs="+"); v.add_argument("--phase"); v.add_argument("--full", action="store_true", help="record for gsdf verify --full")
     v = add("milestone", "close the finished milestone: runs gsdf verify --full, refuses on a failure, then archives the roadmap and phases")
     v.add_subparsers(dest="sub", metavar="<sub>", required=True).add_parser("close", help="close it").add_argument("name", nargs="+")
@@ -3170,7 +3207,7 @@ def main(argv):
         if c == "lint": return cmd_lint(pl, p)
         if c == "context": return cmd_context(pl, p)
         if c == "tryit": return cmd_tryit(pl, p)
-        if c == "verify": sys.exit(cmd_verify(pl, p, a.plans))
+        if c == "verify": sys.exit(cmd_verify(pl, p, a.plans, a.fresh))
     ap.error("unknown command")
 
 if __name__ == "__main__":

@@ -112,6 +112,9 @@ moves the pointer to the next open phase in ROADMAP order, mode idle), `gsdf pha
   With no git history every step runs. Plan checks always run under `--plans`.
 Exit: 0 all pass, 1 any fail, 3 agent steps unrecorded, 2 nothing configured.
 `--plans` also runs every non-superseded plan's shell verifies.
+A command that passed on the same tree (HEAD, the uncommitted diff and untracked files, `.planning/` aside;
+`verify-passed.json`) is reported `PASS … (unchanged since …)` and not run again; `--fresh` runs everything, and
+`--full` never reuses.
 `gsdf verify --full` (no phase, no `--plans`) ignores `paths` and `milestone` and runs every step. It does
 not replay plan checks: each proved its plan at approve, and later phases may change what it looked at. Its agent steps are recorded with `gsdf verify-record <key>
 pass|fail "<note>" --full` in `FULL-VERIFY.json` and count only at the commit they were made at. A pass sets

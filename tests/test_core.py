@@ -1670,6 +1670,27 @@ class FullSuite(unittest.TestCase):
             code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("protected file changed", out)
         finally: t.cleanup()
 
+    def test_a_pass_on_an_unchanged_tree_is_not_run_again(self):
+        # 2026-12-11: execute's `verify N` and approve's `verify N --plans` ran the same 10 minutes of steps on the same
+        # tree. A step whose command passed on this exact tree (HEAD, the diff, untracked files; .planning/ aside) is
+        # reported as passed, not run; any change, --fresh or --full runs it.
+        t = self.repo({"count": "echo x >> .count && true"})
+        try:
+            g.write(t.root / ".gitignore", ".planning/\n.count\n")
+            git_in(t.root, "add", "-A"); git_in(t.root, "commit", "-q", "-m", "ignore count")
+            runs = lambda: len((t.root / ".count").read_text().split()) if (t.root / ".count").exists() else 0
+            code, out = t.cli("verify", "01"); self.assertEqual(code, 0, out); self.assertEqual(runs(), 1)
+            code, out = t.cli("verify", "01", "--plans"); self.assertEqual(code, 0, out); self.assertEqual(runs(), 1, out)
+            self.assertIn("PASS count (unchanged since", out)
+            g.write(t.root / "src" / "01_01.txt", "changed\n")
+            t.cli("verify", "01"); self.assertEqual(runs(), 2, "a tracked change runs it again")
+            g.write(t.root / "src" / "new.txt", "y\n")
+            t.cli("verify", "01"); self.assertEqual(runs(), 3, "an untracked file runs it again")
+            t.cli("verify", "01"); self.assertEqual(runs(), 3)
+            t.cli("verify", "01", "--fresh"); self.assertEqual(runs(), 4, "--fresh runs it")
+            t.cli("verify", "--full"); self.assertEqual(runs(), 5, "the full suite never reuses")
+        finally: t.cleanup()
+
     def test_full_does_not_replay_old_plan_checks(self):
         # 2026-12-10: --full re-ran every plan check of the milestone, but a plan's check proves that plan's work at
         # the time it was approved (phase 01's checked SDK "3.0.0", phase 02 then made it 3.1.0), so the milestone

@@ -13,7 +13,7 @@ them (`/gsdf:tune N`, `gsdf tune bake N`) or drop them before verifying.
 
 **1. Verify.** `gsdf verify N --plans` runs every plan's shell checks and only the steps for the areas
 the phase touched. It lists each skipped step with its reason; a step that ran and failed blocks.
-A step over its time limit is stopped and counts as failed. The full suite is not run here.
+A step over its time limit is stopped and counts as failed. The full suite is not run here. A step or check that passed on this same tree (execute's verify) is reported, not run again; `--fresh` runs it.
 
 - Exit 0: go on.
 - Exit 1: "Not approved: <what failed>. Still in iterate mode." Run
