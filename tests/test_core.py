@@ -466,6 +466,25 @@ class Limits(unittest.TestCase):
     def test_red_check(self):
         code, out = self.run_case(None, plan_check="%s; echo done" % self.UNIT, red=True)
         self.assertIn("stopped at its %d s limit" % self.LIMIT, out)
+    def test_ctrl_c_and_a_closed_terminal_stop_everything(self):
+        # Deferred 2026-12-10 as "needs a person": Ctrl-C sends SIGINT, closing the terminal SIGHUP. Both must stop the
+        # check and everything it started, as SIGTERM does.
+        for sig in (signal.SIGINT, signal.SIGHUP):
+            t = self.tree({"verify": {"unit": self.UNIT}, "verify_timeout": 60})
+            try:
+                env = dict(os.environ, GSDF_BUGLOG=str(t.root / "bugs.jsonl"))
+                gs = subprocess.Popen([sys.executable, str(BIN), "verify", "01"], cwd=t.root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(100):
+                    if (t.root / "pids").exists() and (t.root / "pids").read_text().strip(): break
+                    time.sleep(0.05)
+                gs.send_signal(sig)
+                try: gs.wait(timeout=g.STOP_GRACE_S + self.SPAWN_SLACK_S)
+                except subprocess.TimeoutExpired: gs.kill(); self.fail("gsdf ignored %s" % sig.name)
+                pids, left = self.leftovers((t.root,))
+                self.assertTrue(pids, "the unit never started")
+                self.assertEqual(left, [], "%s left running: %s" % (sig.name, left))
+            finally: t.cleanup()
+
     def test_nested_gsdf_is_stopped_with_its_children(self):
         inner = self.tree({"verify": {"unit": self.UNIT}, "verify_timeout": 60})
         try:
@@ -772,7 +791,7 @@ class Commands(unittest.TestCase):
                     except subprocess.TimeoutExpired: self.fail("`gsdf %s` waited for another gsdf's lock" % " ".join(args))
                 with self.assertRaises(subprocess.TimeoutExpired, msg="writers must still wait for the lock"):
                     subprocess.run([sys.executable, str(BIN), "note", "DECISION:", "x", "y"], cwd=t.root, capture_output=True, env=env, timeout=3)
-            finally: holder.kill(); holder.wait()
+            finally: holder.kill(); holder.wait(); holder.stdout.close()
         finally: t.cleanup()
 
     def test_verify_plans_runs_a_shared_step_once(self):

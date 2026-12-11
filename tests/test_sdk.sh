@@ -56,7 +56,7 @@ elif ! python3 "$ROOT/tests/checks/check_test_timeouts.py" --build-dir "$SDK/bui
 elif ! install_aus; then STEP=aus
 # CI=1 as the SDK CI (sdk.yml, GitHub sets CI=true) ran it: cost bounds are measured and printed, not judged
 # (user decision 2026-12-05; this Mac measures 0.78-0.79 for the sdk_tests.cpp phaser bound 0.75).
-elif ! CI=1 ctest --test-dir "$SDK/build" -C Release -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" --output-on-failure --repeat until-pass:2 --timeout 600; then STEP=ctest
+elif ! CI=1 ctest --test-dir "$SDK/build" -C Release -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" --output-on-failure --timeout 600; then STEP=ctest
 fi
 if [ -z "$STEP" ]; then echo "suite: passed"; else echo "suite: FAILED ($STEP)"; fi
 [ "$FAST" = 1 ] && [ -z "$STEP" ]
