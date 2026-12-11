@@ -51,7 +51,7 @@ fix without the root cause:
    It runs the check again; it must pass now. A check that was itself wrong: `gsdf fix check "<new>" --why "<what was wrong>"`
    (it must fail now). Not a defect after all: `gsdf fix abandon "<why>"`.
 
-**Exit 3 from `gsdf fix start`** means this is the third fix in the same area: the design is
+**Exit 3 from `gsdf fix start`** means this is the third fix in the same area this milestone: the design is
 wrong, not the last patch. Stop. Show the user the earlier fixes, say what they have in common
 and what single change would remove the whole class, and decide together. Then rerun
 `gsdf fix start` with `--reviewed "<what you decided>"`.

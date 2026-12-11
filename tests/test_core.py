@@ -623,6 +623,24 @@ class Gates(unittest.TestCase):
             self.assertNotIn("blocked", t.cli("next")[1])
         finally: t.cleanup()
 
+    def test_third_fix_stop_counts_only_this_milestone(self):
+        # Owner, 2026-12-11: the stop counted every fix ever logged, so old quick tasks stopped every new fix in
+        # the same file. Quick tasks before the last milestone close do not count; a closed milestone's phases never did.
+        t = Tree(order=["01"])
+        try:
+            t.approve("01")
+            for _ in range(2):
+                t.cli("quick", "old", "tool"); g.write(t.root / "bug", "1")
+                t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); (t.root / "bug").unlink()
+                t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
+                g.write(next(d for d in sorted((t.pl / "quick").iterdir()) if not (d / "SUMMARY.md").exists()) / "SUMMARY.md", "done\n")
+            self.assertEqual(len(g.fix_entries(t.pl)), 2)
+            ms = g.mstate(t.pl); ms["quick_floor"] = 2; g.save_mstate(t.pl, ms)       # what milestone close records
+            self.assertEqual(len(g.fix_entries(t.pl)), 0, "quick tasks up to the floor belong to the closed milestone")
+            t.cli("quick", "new", "tool"); g.write(t.root / "bug", "1")
+            code, out = t.cli("fix", "start", "y", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
+        finally: t.cleanup()
+
     def test_commit_hook_reads_every_message_part(self):
         t = Tree(order=["01"])
         try:
@@ -1757,6 +1775,7 @@ class FullSuite(unittest.TestCase):
                 code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 0, out)
                 m = t.pl / "milestones" / "v1-fast"
                 self.assertTrue((m / "ROADMAP.md").exists()); self.assertFalse((t.pl / "ROADMAP.md").exists())
+                self.assertIn("quick_floor", g.mstate(t.pl), "close records which quick tasks belong to the closed milestone")
                 self.assertEqual(sorted(x.name for x in m.iterdir() if x.is_dir()), ["01-phase-01", "02-phase-02"]); self.assertEqual(list((t.pl / "phases").iterdir()), [])
                 self.assertEqual(g.mstate(t.pl)["active"], ""); self.assertEqual(t.cli("next")[1].split()[0], "new-project")
                 if track: self.assertIn("v1-fast/ROADMAP.md", git_in(t.root, "status", "--short"), "git mv staged the move")

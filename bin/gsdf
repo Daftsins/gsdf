@@ -1196,7 +1196,8 @@ def cmd_milestone_close(pl, name):
                 c, o, _, _ = run_limited(["git", "mv", str(s), str(to)], GIT_TIMEOUT, cwd=root)
                 if c: raise GsdfError("git mv %s failed: %s" % (s.name, o.strip()))
             else: s.rename(to)
-        ms = mstate(pl); ms.update(active="", mode="idle", since=now()); save_mstate(pl, ms)
+        qs = [int(m.group(1)) for d in (pl / "quick").glob("*") if d.is_dir() and (m := re.match(r"^(\d+)-", d.name))] if (pl / "quick").is_dir() else []
+        ms = mstate(pl); ms.update(active="", mode="idle", since=now(), quick_floor=max(qs or [0])); save_mstate(pl, ms)
     print("milestone %r closed: archived in .planning/milestones/%s" % (name, slug_)); return 0
 
 # =====================================================================================
@@ -1243,10 +1244,26 @@ def fix_areas_overlap(a, b):
             if x == y or (":" not in x and y.split(":", 1)[0] == x) or (":" not in y and x.split(":", 1)[0] == y): return True
     return False
 
+def quick_floor(pl):
+    """The last quick task that belongs to an already closed milestone: `gsdf milestone close` records it. For a project
+    closed before it did, the newest archived milestone folder's creation time stands in (quick folders made before it)."""
+    ms = mstate(pl)
+    if isinstance(ms.get("quick_floor"), int): return ms["quick_floor"]
+    arch = [d for d in (pl / "milestones").iterdir() if d.is_dir()] if (pl / "milestones").is_dir() else []
+    if not arch: return 0
+    born = lambda d: getattr(d.stat(), "st_birthtime", d.stat().st_ctime)
+    closed = max(born(d) for d in arch)
+    olds = [int(m.group(1)) for d in (pl / "quick").glob("*") if d.is_dir() and (m := re.match(r"^(\d+)-", d.name)) and born(d) < closed] if (pl / "quick").is_dir() else []
+    return max(olds or [0])
+
 def fix_entries(pl):
+    """The fixes of the current milestone (owner, 2026-12-11): its phases' logs and the quick tasks after the last close."""
     out = []
     srcs = [(p.id, iter_lines(p)) for p in phases(pl)]
+    floor = quick_floor(pl)
     for d in sorted((pl / "quick").glob("*/ITERATIONS.md")) if (pl / "quick").is_dir() else []:
+        n = re.match(r"^(\d+)-", d.parent.name)
+        if n and int(n.group(1)) <= floor: continue
         srcs.append(("quick " + d.parent.name, [l for l in read(d).splitlines() if l.startswith("- ")]))
     for pid, lines in srcs:
         for l in lines:
