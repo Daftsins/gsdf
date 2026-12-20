@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -2411,6 +2411,7 @@ def commit_message(cmd):
     # A heredoc is the message only when it feeds this commit (-m "$(cat <<EOF …)", -F - <<EOF): it starts before the
     # commit command ends. One in a later command (`… && cat > notes.md <<EOF`) was read as the message (2026-12-11).
     if hd and hd.start() < command_end(rest): return hd.group(2).strip()
+    rest = rest[:command_end(rest)]         # only this commit's own words: a later command is not its message
     try: toks = shlex.split(rest, posix=True)
     except ValueError: return rest          # unparseable: judge the raw text, stricter not looser
     parts, i = [], 0

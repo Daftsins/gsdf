@@ -10,7 +10,9 @@ once after). Checks run build → ctest → `gsdf kit validate` (clap-validator,
 **Tuning by hand: the plugin is the bench.** Numbers worth tuning sit in one `kTuning` table in
 `plugin.cpp` (opted in with `#define GSDF_TUNING_TABLE kTuning`). While a phase is open, `gsdf rebuild`
 installs the *tuning build*: the same optimised plugin plus one control per table row, `tune · <name>`,
-in the DAW's parameter list. The user moves them while playing; every move is saved to
+in the DAW's parameter list and in a tuning panel inside the plugin's own window, beside live readouts the
+DSP publishes (`gsdf::TuningReadouts`: gain reduction, envelope, output peak; add the ones that help hear
+what a row does). The user moves them while playing; every move is saved to
 `tuning/kept.txt` beside `plugin.cpp`. "Keep them" means: copy those rows into the table with
 `// set by ear, <date>`. The user can also just say what they hear and you change a row. Approve installs
 the release build, which has none of the tuning controls. Controls a buyer plays with are plugin

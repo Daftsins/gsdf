@@ -543,7 +543,9 @@ class Gates(unittest.TestCase):
                      ("git commit -F - <<'EOF'\nfix the knob\n\nCo-Authored-By: Claude\nEOF", 2),
                      # 2026-12-20: -m bundled with other short flags (-qm, -am, -qam, -qmText) is still the message
                      ("git commit -qm 'fix the knob'", 0), ("git commit -qm 'Co-Authored-By: Claude'", 2), ("git commit -am 'feat: x'", 2),
-                     ("git add -A; git commit -qam 'fix the knob'", 0), ("git commit -qm'Fixed it'", 2), ("git commit -q 'not a message' -m 'ok then'", 0)]
+                     ("git add -A; git commit -qam 'fix the knob'", 0), ("git commit -qm'Fixed it'", 2), ("git commit -q 'not a message' -m 'ok then'", 0),
+                     # 2026-12-20: a later command whose text shlex can't split (an apostrophe in a heredoc) was judged as the message
+                     ("git commit -m \"tuning panel in\" 2>&1 | tail -1; cat >> ~/.claude/notes.md <<'EOF'\nit hasn't been tried\nEOF", 0)]
             for cmd, want in cases:
                 r = subprocess.run([sys.executable, str(BIN), "hook", "commit"], input=json.dumps({"cwd": str(t.root), "tool_input": {"command": cmd}}), capture_output=True, text=True)
                 self.assertEqual(r.returncode, want, cmd)
