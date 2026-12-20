@@ -538,6 +538,13 @@ class Gates(unittest.TestCase):
             self.assertTrue(any("once per phase" in x for x in g.commit_problems("fix the knob", t.pl)), "no commits mid-iterate")
         finally: t.cleanup()
 
+    def test_a_hook_this_version_dropped_does_nothing(self):
+        """2026-12-20: after the 3.0 install, an open session still ran 2.x's `gsdf hook context` after every tool
+        call, and argparse refused the name: a blocking error on every call until a restart."""
+        for name in ("context", "anything-new"):
+            r = subprocess.run([sys.executable, str(BIN), "hook", name], input='{"session_id": "x"}', capture_output=True, text=True, timeout=30)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), name)
+
     def test_commit_hook_judges_the_repo_git_commits_in(self):
         """Session cwd in a project mid-plan; the command commits in ANOTHER repo (cd / git -C /
         pushd / a subshell). The hook must judge that repo's mode, not the session's."""

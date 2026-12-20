@@ -2426,7 +2426,11 @@ def commit_message(cmd):
         i += 1
     return "\n\n".join(parts) if parts else None
 
+HOOKS = ("secret", "commit", "session")
 def cmd_hook(name):
+    # A session started before an update still calls the hooks it loaded then (2.x's `context` after every tool
+    # call): a name this version no longer has does nothing, never an error that blocks every tool call.
+    if name not in HOOKS: return 0
     try: d = json.loads(sys.stdin.read() or "{}")
     except Exception: d = {}
     try:
@@ -2521,7 +2525,7 @@ def build_parser():
     s = kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders"); s.add_argument("--build", default="build", help="the build folder whose products to copy (default build)")
     kss.add_parser("clap-probe", help="a .clap's parameters; for a lone on/off one, that it takes a value (validate uses it)").add_argument("bundle")
     add("statusline", "Claude Code status line")
-    add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "session"])
+    add("hook", "Claude Code hook entry point (reads the hook payload on stdin): secret | commit | session").add_argument("name")
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")
     b = add("bugs", "open bug reports, grouped by class"); b.add_argument("--fixed"); b.add_argument("note", nargs="*"); b.add_argument("--count", action="store_true")
     return ap
