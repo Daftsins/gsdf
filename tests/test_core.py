@@ -33,6 +33,8 @@ Open the thing.
 """
 
 KIT_SKILL_NAME = g.KIT_SKILL
+# The GSDF SDK is its own repo since 3.0: GSDF_KIT, the installed checkout, or a gsdf-sdk checkout beside this one.
+KIT = g.kit_root()
 
 FROM_SDK = """## From the SDK
 - output mute: `gsdf::OutputGuard` (`<gsdf/output_guard.h>`)
@@ -255,7 +257,7 @@ class PlanParser(unittest.TestCase):
         p = self.parse(PLAN.format(ph="03", pp="01", deps="[]").replace("<verify>test", "<verify><automated>test").replace("</verify>", "</automated></verify>"))
         self.assertTrue(any("automated" in e for e in p.errors))
 
-    def test_lint_unknown_and_unexecuted_deps(self):
+    def test_lint_unknown_deps(self):
         t = Tree(order=["06", "08"]); self.t = t
         t.plan("06")
         t.plan("08", "07", deps='["06"]')
@@ -264,54 +266,7 @@ class PlanParser(unittest.TestCase):
         with redirect_stdout(buf), self.assertRaises(SystemExit): g.cmd_lint(t.pl, g.find(t.pl, "08"))
         out = buf.getvalue()
         self.assertIn("08-07: depends_on 08-06 — no such plan", out)
-        self.assertIn("08-01: depends_on 06-01, which has not been executed", out)
-
-    def test_lint_refuses_an_exact_match_on_wc_output(self):
-        # 2026-12 report: `wc -l | grep -qx 3` can never pass on macOS (BSD wc pads the count with spaces), and its
-        # red run "failed as it should" for that reason. Lint names it; an unquoted or trimmed count passes.
-        for cmd, bad in (("ls src | wc -l | grep -qx 3", True), ('[ "$(ls src | wc -l)" = "3" ]', True),
-                         ("test \"$(wc -l < f)\" = 2", True), ("[ $(ls src | wc -l) -eq 3 ]", False),
-                         ("ls src | wc -l | tr -d ' ' | grep -qx 3", False), ("test -f src/x", False)):
-            t = Tree(order=["06"])
-            try:
-                t.plan("06", body=PLAN.format(ph="06", pp="01", deps="[]").replace("test -f src/06_01.txt", cmd.replace("&", "&amp;").replace("<", "&lt;")))
-                buf = io.StringIO()
-                try:
-                    with redirect_stdout(buf): g.cmd_lint(t.pl, g.find(t.pl, "06"))
-                except SystemExit: pass
-                self.assertEqual("pads the count" in buf.getvalue(), bad, "%s\n%s" % (cmd, buf.getvalue()))
-                # the same check is refused wherever gsdf takes one: a verify step and a fix gate check
-                code, out = t.cli("cfg", "verify.count", cmd); self.assertEqual(code != 0 and "pads the count" in out, bad, out)
-            finally: t.cleanup()
-
-    def test_cfg_protected_lists_and_adds(self):
-        # report #dcf8: `gsdf protect status` said to add "protected" to config.json by hand; cfg had no such setting.
-        t = Tree(order=["06"])
-        try:
-            code, out = t.cli("protect", "status"); self.assertIn("gsdf cfg protected add", out)
-            g.write(t.root / "th.json", "1")
-            self.assertNotEqual(t.cli("cfg", "protected", "add", "nope.json")[0], 0, "a file that does not exist")
-            code, out = t.cli("cfg", "protected", "add", "th.json"); self.assertEqual(code, 0, out)
-            self.assertEqual(g.config(t.pl)["protected"], ["th.json"])
-            self.assertIn("th.json", t.cli("cfg", "protected")[1])
-            code, out = t.cli("cfg", "protected", "remove", "th.json"); self.assertNotEqual(code, 0); self.assertIn("owner", out)
-        finally: t.cleanup()
-
-    def test_lint_refuses_a_plan_check_that_reruns_a_verify_step(self):
-        # 2026-12-11: plan checks that ran `bash tests/test_sdk.sh` or the whole plugin build+ctest made every plan
-        # repeat the suite `gsdf verify` runs once after the last wave. A plan check proves its own task.
-        for cmd, bad in (("bash tests/test_sdk.sh", True), ("grep -q x f && bash tests/test_sdk.sh", True),
-                         ("bash tests/test_sdk.sh --only osc", False), ("test -f src/x", False)):
-            t = Tree(order=["06"])
-            try:
-                g.save_config(t.pl, {"verify": {"sdk": "bash tests/test_sdk.sh", "agentic": {"agent": "listen"}}})
-                t.plan("06", body=PLAN.format(ph="06", pp="01", deps="[]").replace("test -f src/06_01.txt", cmd.replace("&", "&amp;") if False else cmd))
-                buf = io.StringIO()
-                try:
-                    with redirect_stdout(buf): g.cmd_lint(t.pl, g.find(t.pl, "06"))
-                except SystemExit: pass
-                self.assertEqual("reruns the verify step" in buf.getvalue(), bad, "%s\n%s" % (cmd, buf.getvalue()))
-            finally: t.cleanup()
+        self.assertNotIn("08-01", out, "a dependency on another phase's plan is ordered by the roadmap, not refused")
 
     def test_corpus(self):
         root = os.environ.get("GSDF_CORPUS")
@@ -335,9 +290,8 @@ class Args(unittest.TestCase):
         try:
             before = t.snapshot()
             paths = [["next"], ["state"], ["note"], ["defer"], ["check"], ["phase"], ["phase", "list"], ["phase", "dir"], ["phase", "start"],
-                     ["phase", "advance"], ["phase", "skip"], ["plans"], ["waves"], ["lint"], ["context"], ["tryit"], ["verify"], ["red"],
-                     ["fix"], ["fix", "start"], ["fix", "done"], ["protect"], ["iter"], ["iter", "log"], ["quick"], ["cfg"], ["init"],
-                     ["migrate"], ["bug"], ["bugs"], ["commit-check"], ["update"], ["rebuild"], ["rules"], ["verify-record"]]
+                     ["phase", "advance"], ["phase", "skip"], ["plans"], ["waves"], ["lint"], ["context"], ["tryit"], ["verify"], ["iter"], ["iter", "log"], ["quick"], ["cfg"], ["init"],
+                     ["migrate"], ["bug"], ["bugs"], ["commit-check"], ["update"], ["rebuild"], ["rules"], ["milestone"], ["kit"], ["core"]]
             for p in paths:
                 code, out = t.cli(*p, "--help")
                 self.assertEqual(code, 0, "%s --help: %s" % (p, out[:200]))
@@ -360,9 +314,8 @@ class Verify(unittest.TestCase):
             for k in ("PASS build", "PASS where", "AGENT editor", "SKIP release", "FAIL bad"): self.assertIn(k, out)
             self.assertEqual(code, 1)
             cfg = g.config(t.pl); cfg["verify"].pop("bad"); g.save_config(t.pl, cfg)
-            self.assertEqual(t.cli("verify", "01")[0], 3, "unrecorded agent step must not pass")
-            t.cli("verify-record", "editor", "pass", "it", "played", "--phase", "01")
-            self.assertEqual(t.cli("verify", "01")[0], 0)
+            code, out = t.cli("verify", "01")
+            self.assertEqual(code, 0, out); self.assertIn("1 agent step(s) for you: editor", out, "an agent step is handed to Claude, by name")
         finally: t.cleanup()
 
     def test_failure_is_quiet_with_log(self):
@@ -373,21 +326,6 @@ class Verify(unittest.TestCase):
             self.assertEqual(code, 1); self.assertIn("error: boom", out); self.assertLess(len(out.splitlines()), 50)
             self.assertIn("line 1\n", (t.pl / "logs" / "verify-noisy.log").read_text())
         finally: t.cleanup()
-
-    def test_protected_files(self):
-        t = Tree(order=["01"])
-        try:
-            g.write(t.root / "th.json", '{"null_db": -90}')
-            g.save_config(t.pl, {"verify": {"ok": "true"}, "protected": ["th.json"]})
-            t.cli("protect", "lock")
-            self.assertEqual(t.cli("verify", "01")[0], 0)
-            g.write(t.root / "th.json", '{"null_db": -60}')
-            code, out = t.cli("verify", "01"); self.assertEqual(code, 1); self.assertIn("protected file changed: th.json", out)
-            self.assertNotEqual(t.cli("protect", "accept", "ok")[0], 0, "accept needs the user's reason")
-            t.cli("protect", "accept", "user agreed the old limit was measured wrong")
-            self.assertEqual(t.cli("verify", "01")[0], 0)
-        finally: t.cleanup()
-
 
 class Limits(unittest.TestCase):
     """REQ-51: a step's time limit stops the step AND everything it started, in every shape a
@@ -479,9 +417,6 @@ class Limits(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL plan 01: stopped at its %d s limit (verify_timeout)" % self.LIMIT, out)
         self.assertIn("sh unit.sh", out)
-    def test_red_check(self):
-        code, out = self.run_case(None, plan_check="%s; echo done" % self.UNIT, red=True)
-        self.assertIn("stopped at its %d s limit" % self.LIMIT, out)
     def test_ctrl_c_and_a_closed_terminal_stop_everything(self):
         # Deferred 2026-12-10 as "needs a person": Ctrl-C sends SIGINT, closing the terminal SIGHUP. Both must stop the
         # check and everything it started, as SIGTERM does.
@@ -570,46 +505,6 @@ class NoUnlimitedCalls(unittest.TestCase):
 
 
 class Gates(unittest.TestCase):
-    def test_red_flags_checks_that_already_pass(self):
-        t = Tree(order=["01"])
-        try:
-            t.plan("01")
-            self.assertEqual(t.cli("red", "01-01")[0], 0)
-            (t.root / "src").mkdir(); (t.root / "src" / "01_01.txt").write_text("x")
-            code, out = t.cli("red", "01-01"); self.assertEqual(code, 1); self.assertIn("PASSES BEFORE THE WORK", out)
-        finally: t.cleanup()
-
-    def test_fix_cycle_and_third_fix_stop(self):
-        t = Tree(order=["01"])
-        try:
-            t.dir("01")
-            code, out = t.cli("fix", "start", "focus", "lost", "--check", "true", "--files", "ui/focus.cpp", "--phase", "01")
-            self.assertNotEqual(code, 0); self.assertIn("does not reproduce", out)
-            for n in range(2):
-                g.write(t.root / "bug", "1")
-                self.assertEqual(t.cli("fix", "start", "focus", "lost", str(n), "--check", "test ! -f bug", "--files", "ui/focus.cpp", "--phase", "01")[0], 0)
-                code, out = t.cli("fix", "done", "--cause", "short", "--family", "x")
-                self.assertNotEqual(code, 0)
-                code, out = t.cli("fix", "done", "--cause", "host steals focus on window activate", "--family", "checked all editors share one focus path")
-                self.assertNotEqual(code, 0, "check still fails while the bug file exists"); (t.root / "bug").unlink()
-                self.assertEqual(t.cli("fix", "done", "--cause", "host steals focus on window activate", "--family", "checked all editors share one focus path")[0], 0)
-            g.write(t.root / "bug", "1")
-            code, out = t.cli("fix", "start", "focus", "again", "--check", "test ! -f bug", "--files", "ui/focus.cpp,ui/x.cpp", "--phase", "01")
-            self.assertEqual(code, 3); self.assertIn("STOP", out)
-            self.assertEqual(t.cli("fix", "start", "focus", "again", "--check", "test ! -f bug", "--files", "ui/focus.cpp", "--phase", "01",
-                                   "--reviewed", "one focus owner in the shared core")[0], 0)
-        finally: t.cleanup()
-
-    def test_third_fix_area_ignores_tests_and_reads_file_function(self):
-        # Report #42b9 (2026-12-11): three unrelated fixes in one 2700-line CLI stopped as "the design is wrong" because
-        # the area was the whole file, and every fix also named tests/test_core.py. Tests are not the area; a fix
-        # can name `file:function`, and only the same function (or a bare file against it) overlaps.
-        self.assertTrue(g.fix_areas_overlap({"ui/focus.cpp"}, {"ui/focus.cpp", "tests/focus_test.cpp"}))
-        self.assertFalse(g.fix_areas_overlap({"bin/gsdf:tune_range", "tests/test_core.py"}, {"bin/gsdf:cmd_verify_full", "tests/test_core.py"}))
-        self.assertTrue(g.fix_areas_overlap({"bin/gsdf:tune_range"}, {"bin/gsdf:tune_range"}))
-        self.assertTrue(g.fix_areas_overlap({"bin/gsdf"}, {"bin/gsdf:tune_range"}), "a bare file still covers its functions")
-        self.assertFalse(g.fix_areas_overlap({"tests/test_core.py"}, {"tests/test_core.py", "src/a.cpp"}))
-
     def test_blocked_names_the_plan_and_both_ways_on(self):
         # Report #3514: a partial the owner had accepted (an outside blocker) kept the phase 'blocked' with only
         # "re-plan it" on offer; --supersede already moves it on, but nothing said so.
@@ -618,27 +513,9 @@ class Gates(unittest.TestCase):
             t.plan("01"); g.write(g.find(t.pl, "01").dir / "01-01-SUMMARY.md", "---\nstatus: partial\n---\n# S\n")
             code, out = t.cli("next")
             self.assertIn("blocked 01", out); self.assertIn("01-01 is partial", out)
-            self.assertIn('gsdf plans 01 --supersede 01-01 --why "<the owner', out)
-            t.cli("plans", "01", "--supersede", "01-01", "--why", "owner accepted: the kit is not released yet")
-            self.assertNotIn("blocked", t.cli("next")[1])
-        finally: t.cleanup()
-
-    def test_third_fix_stop_counts_only_this_milestone(self):
-        # Owner, 2026-12-11: the stop counted every fix ever logged, so old quick tasks stopped every new fix in
-        # the same file. Quick tasks before the last milestone close do not count; a closed milestone's phases never did.
-        t = Tree(order=["01"])
-        try:
-            t.approve("01")
-            for _ in range(2):
-                t.cli("quick", "old", "tool"); g.write(t.root / "bug", "1")
-                t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); (t.root / "bug").unlink()
-                t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
-                g.write(next(d for d in sorted((t.pl / "quick").iterdir()) if not (d / "SUMMARY.md").exists()) / "SUMMARY.md", "done\n")
-            self.assertEqual(len(g.fix_entries(t.pl)), 2)
-            ms = g.mstate(t.pl); ms["quick_floor"] = 2; g.save_mstate(t.pl, ms)       # what milestone close records
-            self.assertEqual(len(g.fix_entries(t.pl)), 0, "quick tasks up to the floor belong to the closed milestone")
-            t.cli("quick", "new", "tool"); g.write(t.root / "bug", "1")
-            code, out = t.cli("fix", "start", "y", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
+            self.assertIn("finish it in this session", out); self.assertIn("/gsdf:plan 01 if the plan itself is wrong", out)
+            g.write(g.find(t.pl, "01").dir / "01-01-SUMMARY.md", "---\nstatus: complete\n---\n# S\nfinished in the session\n")
+            self.assertNotIn("blocked", t.cli("next")[1], "finishing the plan in the session unblocks the phase")
         finally: t.cleanup()
 
     def test_commit_hook_reads_every_message_part(self):
@@ -650,7 +527,10 @@ class Gates(unittest.TestCase):
                      ("git commit -m'feat: x'", 2), ("git commit --amend --no-edit", 0), ("git status", 0),
                      # 2026-12-11: a heredoc in a LATER command is not the commit's message
                      ("git commit -q -m \"gsdf 2.3.1\" && git tag v2.3.1 && cat > notes.md <<'EOF'\n## Changed\n- two\nEOF", 0),
-                     ("git commit -F - <<'EOF'\nfix the knob\n\nCo-Authored-By: Claude\nEOF", 2)]
+                     ("git commit -F - <<'EOF'\nfix the knob\n\nCo-Authored-By: Claude\nEOF", 2),
+                     # 2026-12-20: -m bundled with other short flags (-qm, -am, -qam, -qmText) is still the message
+                     ("git commit -qm 'fix the knob'", 0), ("git commit -qm 'Co-Authored-By: Claude'", 2), ("git commit -am 'feat: x'", 2),
+                     ("git add -A; git commit -qam 'fix the knob'", 0), ("git commit -qm'Fixed it'", 2), ("git commit -q 'not a message' -m 'ok then'", 0)]
             for cmd, want in cases:
                 r = subprocess.run([sys.executable, str(BIN), "hook", "commit"], input=json.dumps({"cwd": str(t.root), "tool_input": {"command": cmd}}), capture_output=True, text=True)
                 self.assertEqual(r.returncode, want, cmd)
@@ -721,10 +601,10 @@ class Gates(unittest.TestCase):
             t.plan("01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("<verify>test -f src/01_01.txt</verify>", "<verify>%s</verify>" % inner))
             env = dict(os.environ, GSDF_BUGLOG=str(t.root / "b.jsonl"))
             try:
-                r = subprocess.run([sys.executable, str(BIN), "red", "01-01"], cwd=t.root, capture_output=True, text=True, env=env, timeout=30)
+                r = subprocess.run([sys.executable, str(BIN), "verify", "01", "--plans"], cwd=t.root, capture_output=True, text=True, env=env, timeout=30)
             except subprocess.TimeoutExpired:
-                self.fail("gsdf red deadlocked on a check that calls gsdf")
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("fails before the work", r.stdout)
+                self.fail("gsdf verify --plans deadlocked on a plan check that calls gsdf")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr); self.assertIn("FAIL plan 01", r.stdout)
             g.save_config(t.pl, {"verify": {"inner": "%s %s check" % (shlex.quote(sys.executable), shlex.quote(str(BIN)))}})
             try:
                 r = subprocess.run([sys.executable, str(BIN), "verify", "01"], cwd=t.root, capture_output=True, text=True, env=env, timeout=30)
@@ -770,30 +650,7 @@ class Commands(unittest.TestCase):
             self.assertEqual(c["preset"], "website"); self.assertEqual(c["rebuild"], "make install", "a preset never overwrites what is set")
             self.assertEqual(t.cli("cfg", "preset")[1].strip(), "website")
             code, out = t.cli("cfg", "preset", "nonsense"); self.assertNotEqual(code, 0); self.assertIn("website", out)
-            self.assertEqual(t.cli("cfg", "executor_model")[1].strip(), "sonnet")
-        finally: t.cleanup()
-
-    def test_status_commands_exit_nonzero_on_a_problem(self):
-        t = Tree(order=["01"])
-        try:
-            g.write(t.root / "th.json", "1")
-            g.save_config(t.pl, {"verify": {}, "protected": ["th.json"]})
-            t.cli("protect", "lock")
-            self.assertEqual(t.cli("protect", "status")[0], 0)
-            g.write(t.root / "th.json", "2")
-            code, out = t.cli("protect", "status"); self.assertEqual(code, 1, out); self.assertIn("changed: th.json", out)
-            (t.root / "th.json").unlink()
-            self.assertEqual(t.cli("protect", "status")[0], 1, "a deleted protected file is a change too")
-        finally: t.cleanup()
-
-    def test_retire_a_phase_that_was_never_planned(self):
-        t = Tree(order=["01", "07"])
-        try:
-            code, out = t.cli("phase", "retire", "07", "folded", "into", "phase", "01"); self.assertEqual(code, 0, out)
-            kept = list((t.pl / "phases" / ".retired").iterdir())
-            self.assertEqual(len(kept), 1); self.assertIn("folded into phase 01", (kept[0] / "RETIRED.md").read_text())
-            self.assertFalse(g.phase_dirs(t.pl)[0].get(g.PhaseId("07")), "retiring leaves no live dir behind")
-            self.assertNotEqual(t.cli("phase", "retire", "09", "x")[0], 0, "not in the roadmap and no dir: nothing to retire")
+            self.assertEqual(t.cli("cfg", "executor_model")[1].strip(), "opus")
         finally: t.cleanup()
 
     def test_free_text_commands_do_not_swallow_subcommands(self):
@@ -826,20 +683,6 @@ class Commands(unittest.TestCase):
             self.assertNotIn("phone layout", dfr); self.assertIn("tablet layout", dfr)
             self.assertIn("phone layout later — shipped in quick 012", g.section(st, "Settled"))
             self.assertNotIn("phone layout", g.section(st, "Decisions"), "a settled item is history, not a decision for briefings")
-        finally: t.cleanup()
-
-    def test_a_replaced_decision_can_be_retired(self):
-        # Owner, 2026-12-11: decisions could only be added, so replaced ones (the Bench's) went on into every briefing.
-        t = Tree(order=["01"])
-        try:
-            t.cli("note", "DECISION: the Bench is a node map"); t.cli("note", "DECISION: knobs are bars")
-            self.assertNotEqual(t.cli("note", "--retire", "Bench")[0], 0, "--why is required")
-            self.assertNotEqual(t.cli("note", "--retire", "zebra", "--why", "the Bench left GSDF")[0], 0)
-            code, out = t.cli("note", "--retire", "node map", "--why", "the Bench left GSDF on 2026-12-10"); self.assertEqual(code, 0, out)
-            st = (t.pl / "STATE.md").read_text()
-            self.assertNotIn("node map", g.section(st, "Decisions")); self.assertIn("knobs are bars", g.section(st, "Decisions"))
-            self.assertIn("the Bench is a node map — retired: the Bench left GSDF on 2026-12-10", g.section(st, "Retired decisions"))
-            self.assertNotIn("node map", t.cli("context", "01")[1], "briefings carry live decisions only")
         finally: t.cleanup()
 
     def test_long_commands_never_block_readers(self):
@@ -891,73 +734,6 @@ class Commands(unittest.TestCase):
                           "python3 - <<'EOF'\nopen('t.py').write('assertIn(server.key)')\nEOF"):
                 self.assertFalse(hook(words), words)
         finally: shutil.rmtree(t, ignore_errors=True)
-
-    def test_fix_gate_opens_for_a_quick_task_when_no_phase_is_open(self):
-        t = Tree(order=["01"])
-        try:
-            t.approve("01")
-            g.write(t.root / "bug", "1")
-            code, out = t.cli("fix", "start", "x", "--check", "test ! -f bug", "--files", "bin/x")
-            self.assertNotEqual(code, 0); self.assertIn("gsdf quick", out)
-            t.cli("quick", "fix", "the", "tool")
-            code, out = t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
-            (t.root / "bug").unlink()
-            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
-            self.assertEqual(code, 0, out)
-            log = next((t.pl / "quick").iterdir()) / "ITERATIONS.md"
-            self.assertIn("FIX: x broke", log.read_text())
-            self.assertEqual(len(g.fix_entries(t.pl)), 1, "quick-task fixes count toward the third-fix stop")
-        finally: t.cleanup()
-
-    def test_a_fix_with_a_wrong_check_can_be_repointed_or_abandoned(self):
-        # Reports #b49a and two more (2026-12): an open fix whose --check was itself wrong could never close, and it
-        # blocked every later fix gate. `fix check` re-points it (the new check must fail now); `fix abandon` ends it.
-        t = Tree(order=["01"])
-        try:
-            t.approve("01"); t.cli("quick", "tool")
-            g.write(t.root / "bug", "1")
-            self.assertEqual(t.cli("fix", "start", "x", "broke", "--check", "test -f never-made", "--files", "bin/x")[0], 0)
-            code, out = t.cli("fix", "check", "test -f never-made-2", "--why", "too short"); self.assertNotEqual(code, 0, "--why needs a reason")
-            code, out = t.cli("fix", "check", "true", "--why", "the old check named a renamed account")
-            self.assertNotEqual(code, 0); self.assertIn("PASSES now", out)
-            code, out = t.cli("fix", "check", "test ! -f bug", "--why", "the old check named a renamed account"); self.assertEqual(code, 0, out)
-            (t.root / "bug").unlink()
-            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
-            self.assertEqual(code, 0, out)
-            log = (next((t.pl / "quick").iterdir()) / "ITERATIONS.md").read_text()
-            self.assertIn("check: test ! -f bug", log); self.assertIn("re-pointed from `test -f never-made`: the old check named a renamed account", log)
-            self.assertEqual(t.cli("fix", "start", "y", "broke", "--check", "test -f never-made", "--files", "bin/y")[0], 0)
-            self.assertNotEqual(t.cli("fix", "abandon", "no")[0], 0, "abandon needs a reason")
-            code, out = t.cli("fix", "abandon", "the symptom came from a stale build, not code"); self.assertEqual(code, 0, out)
-            self.assertNotIn("open fix", t.cli("state")[1])
-            log = (next((t.pl / "quick").iterdir()) / "ITERATIONS.md").read_text()
-            self.assertIn("ABANDONED FIX: y broke | why: the symptom came from a stale build, not code", log)
-            self.assertEqual(len(g.fix_entries(t.pl)), 1, "an abandoned fix is not a fix")
-        finally: t.cleanup()
-
-    def test_fix_gate_follows_the_quick_task_in_progress_not_the_unplanned_next_phase(self):
-        # 2026-12-10: a fix during a quick task, with the next phase open but not planned (no folder), was tied to
-        # that phase and `fix done` crashed in iter_log. A quick task is in progress until its SUMMARY.md exists.
-        t = Tree(order=["01", "02"])
-        try:
-            t.approve("01")
-            shutil.rmtree(t.pl / "phases" / g.find(t.pl, "02").dir.name, ignore_errors=True) if g.find(t.pl, "02").dir else None
-            t.cli("quick", "restore", "a", "part")
-            g.write(t.root / "bug", "1")
-            code, out = t.cli("fix", "start", "x", "broke", "--check", "test ! -f bug", "--files", "bin/x"); self.assertEqual(code, 0, out)
-            (t.root / "bug").unlink()
-            code, out = t.cli("fix", "done", "--cause", "the reader dropped the last line", "--family", "checked every reader shares one split")
-            self.assertEqual(code, 0, out)
-            q = next((t.pl / "quick").iterdir())
-            self.assertIn("FIX: x broke", (q / "ITERATIONS.md").read_text())
-            # Once the quick task has its summary it is over: a later fix outside it does not land there.
-            g.write(q / "SUMMARY.md", "done\n")
-            g.write(t.root / "bug", "1")
-            code, out = t.cli("fix", "start", "y", "broke", "--check", "test ! -f bug", "--files", "bin/y")
-            self.assertNotEqual(code, 0, "no quick task in progress and the open phase has no folder: refuse, don't crash later")
-            self.assertIn("gsdf quick", out)
-        finally: t.cleanup()
-
 
 class Migrate(unittest.TestCase):
     def _mig(self, roadmap, dirs, state=""):
@@ -1122,106 +898,7 @@ class Restructure(unittest.TestCase):
             code, out = down.cli("check"); self.assertNotEqual(code, 0); self.assertIn("phase 02 waits for", out)
         finally: down.cleanup()
 
-    def test_retire_a_phase_dir(self):
-        t = Tree(order=["01", "02"])
-        try:
-            t.plan("01"); old = t.dir("01")
-            t.roadmap([("01", "something new"), ("02", "phase 02")])
-            t.dir("03")                                   # an orphan: phase 03 left the roadmap
-            code, out = t.cli("check"); self.assertNotEqual(code, 0)
-            code, out = t.cli("phase", "retire", "03", "moved", "to", "another", "project"); self.assertEqual(code, 0, out)
-            code, out = t.cli("phase", "retire", "01", "new", "purpose"); self.assertEqual(code, 0, out)
-            self.assertFalse(old.exists())
-            code, out = t.cli("check"); self.assertEqual(code, 0, out)
-            self.assertEqual(t.next(), "plan 01")
-            code, out = t.cli("phase", "dir", "01"); self.assertIn("01-something-new", out)
-            kept = list((t.pl / "phases" / ".retired").iterdir())
-            self.assertEqual(len(kept), 2); self.assertTrue(any((k / "RETIRED.md").exists() for k in kept))
-            t.plan("02"); t.summary("02"); t.approve("02")
-            code, out = t.cli("phase", "retire", "02", "x"); self.assertNotEqual(code, 0, "an approved phase is history")
-            code, out = t.cli("phase", "retire", "05", "x"); self.assertNotEqual(code, 0, "nothing to retire")
-        finally: t.cleanup()
-
-    def test_supersede_plans_that_never_ran(self):
-        t = Tree(order=["01"])
-        try:
-            t.plan("01", "01"); t.plan("01", "02", deps="[01-01]"); t.plan("01", "03"); t.summary("01", "03")
-            code, out = t.cli("plans", "01", "--supersede", "01", "--why", "replaced", "by", "the", "split"); self.assertEqual(code, 0, out)
-            st = {x.id: x.status for x in g.plans_of(g.find(t.pl, "01"))}
-            self.assertEqual(st["01"], "superseded")
-            self.assertIn("replaced by the split", g.read(g.find(t.pl, "01").dir / "01-01-SUMMARY.md"))
-            code, out = t.cli("plans", "01", "--supersede", "03", "--why", "x"); self.assertNotEqual(code, 0, "a plan that ran is history")
-            code, out = t.cli("plans", "01", "--supersede", "09", "--why", "x"); self.assertNotEqual(code, 0, "no such plan")
-            code, out = t.cli("plans", "01", "--supersede", "02"); self.assertNotEqual(code, 0, "a reason is required")
-        finally: t.cleanup()
-
-    def test_supersede_a_blocked_or_partial_plan_keeps_its_history(self):
-        for was in ("blocked", "partial"):
-            t = Tree(order=["01"])
-            try:
-                t.plan("01", "01"); t.summary("01", "01", status=was); t.plan("01", "02"); t.active("01")
-                self.assertEqual(t.next(), "blocked 01")
-                code, out = t.cli("plans", "01", "--supersede", "01", "--why", "cause", "fixed", "upstream"); self.assertEqual(code, 0, out)
-                ph = g.find(t.pl, "01")
-                st = {x.id: x.status for x in g.plans_of(ph)}
-                self.assertEqual(st["01"], "superseded")
-                body = g.read(ph.dir / "01-01-SUMMARY.md")
-                self.assertIn("did 01", body, "the run's own summary stays")
-                self.assertIn("was: %s" % was, body)
-                self.assertIn("cause fixed upstream", body)
-                self.assertEqual(t.next(), "execute 01")
-                self.assertEqual([w for w in g.waves(g.plans_of(ph))], [["02"]])
-                code, out = t.cli("plans", "01", "--supersede", "01", "--why", "x"); self.assertNotEqual(code, 0, "already superseded")
-            finally: t.cleanup()
-
-
 class Kit(unittest.TestCase):
-    def test_lint_requires_the_kit_skill_for_sdk_code(self):
-        """In a kit-linked project, a plan that writes C++/CMake must point its builder at the
-        kit's own skill (rules + every SDK name looked up), never leave it to luck."""
-        t = Tree(order=["01"])
-        try:
-            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
-            for f, mention, want in [("src/dsp.cpp", "", 1), ("CMakeLists.txt", "", 1), ("include/x.h", "", 1),
-                                     ("src/dsp.cpp", "Follow the `gsdf-sdk` skill.", 0), ("ui/app.js", "", 0)]:
-                b = PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", f + "</files>").replace("## Try it", mention + "\n\n" + FROM_SDK + "\n## Try it")
-                t.plan("01", "01", body=b)
-                code, out = t.cli("lint", "01")
-                self.assertEqual(code, want, "%s %r\n%s" % (f, mention, out))
-                if want: self.assertIn("gsdf-sdk", out)
-            g.save_config(t.pl, {"verify": {}})
-            t.plan("01", "01", body=PLAN.format(ph="01", pp="01", deps="[]").replace("src/01_01.txt</files>", "src/dsp.cpp</files>"))
-            self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no kit rule")
-        finally: t.cleanup()
-
-    def test_lint_requires_from_the_sdk_in_kit_projects(self):
-        """In a kit-linked project every plan says, per thing it builds, which SDK piece it uses
-        or what was searched and found missing — so nothing the SDK already does gets rebuilt.
-        Checking that SDK *names* exist is not enough; the plan must show the SDK was asked."""
-        t = Tree(order=["01"])
-        try:
-            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
-            base = PLAN.format(ph="01", pp="01", deps="[]")
-            cases = [("", 1, "no section"),
-                     ("## From the SDK\n\n", 1, "empty section"),
-                     ("## From the SDK\n- gain stage: none\n", 1, "an item that neither names a piece nor says what was searched"),
-                     ("## From the SDK\n- gain stage: `gsdf::Gain`\n- leak check: none\n", 1, "one item unaccounted for"),
-                     ("## From the SDK\n- leak check: searched: leak, secret\n", 1, "searched, but no verdict"),
-                     (FROM_SDK, 0, "one piece used, one searched for and missing"),
-                     ("## From the SDK\n1. preset files: `<gsdf/user_presets.h>`, `gsdf::UserPresets::save`\n", 0, "numbered item, header + function")]
-            for sec, want, why in cases:
-                t.plan("01", "01", body=base.replace("## Try it", sec + "\n## Try it"))
-                code, out = t.cli("lint", "01")
-                self.assertEqual(code, want, "%s\n%s" % (why, out))
-                if want: self.assertIn("From the SDK", out, why)
-            t.summary("01", "01")
-            self.assertEqual(t.cli("lint", "01")[0], 0, "an executed plan is history, not re-gated")
-            (t.dir("01") / "01-01-SUMMARY.md").unlink()
-            g.save_config(t.pl, {"verify": {}})
-            t.plan("01", "01", body=base)
-            self.assertEqual(t.cli("lint", "01")[0], 0, "no kit linked: no From-the-SDK rule")
-        finally: t.cleanup()
-
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler to build the fixture plugins")
     def test_clap_probe_proves_a_lone_switch_takes_a_value(self):
         """clap-validator's param-set-events and param-set-no-cookies give each parameter a random value
@@ -1230,7 +907,7 @@ class Kit(unittest.TestCase):
         validate` runs them on every other plugin; on a lone switch it runs clap-probe in their place, which sets the opposite
         value through flush and through process, with and without the cookie, and must catch a bypass
         that takes nothing."""
-        inc = ROOT / "plugin-kit" / "framework" / "sdk" / "third_party" / "clap" / "include"
+        inc = KIT / "framework" / "sdk" / "third_party" / "clap" / "include"
         with tempfile.TemporaryDirectory() as d:
             built = {}
             for name, flags in (("works", []), ("ignores", ["-DIGNORE_EVENTS"])):
@@ -1262,30 +939,11 @@ class Kit(unittest.TestCase):
             self.assertFalse((t.pl / "quick").exists() and any((t.pl / "quick").iterdir()), "bare `gsdf quick` started a task")
         finally: t.cleanup()
 
-    def test_lint_from_the_sdk_names_a_real_piece_and_the_real_fault(self):
-        """A backticked placeholder is not an SDK piece: every SDK name carries gsdf (the gsdf::
-        namespace, <gsdf/…> headers, gsdf_* cmake helpers). A section written as prose is told it
-        has no list items, not that it is missing."""
-        t = Tree(order=["01"])
-        try:
-            g.save_config(t.pl, {"verify": {}, "kit": {"sdk_version": "x", "sdk": "gsdf kit path"}})
-            base = PLAN.format(ph="01", pp="01", deps="[]")
-            cases = [("## From the SDK\n- filter: `TODO`\n", 1, "names no SDK piece"),
-                     ("## From the SDK\n- filter: `<what it builds>`\n", 1, "names no SDK piece"),
-                     ("## From the SDK\nThe gain uses gsdf::Gain.\n", 1, "has no list items"),
-                     ("## From the SDK\n- the plugin: `gsdf_add_plugin` (`GsdfSDKHelpers.cmake`)\n", 0, None)]
-            for sec, want, says in cases:
-                t.plan("01", "01", body=base.replace("## Try it", sec + "\n## Try it"))
-                code, out = t.cli("lint", "01")
-                self.assertEqual(code, want, "%s\n%s" % (sec, out))
-                if says: self.assertIn(says, out, sec)
-        finally: t.cleanup()
-
     def test_sdk_first_lives_in_the_kit_skill(self):
         """The SDK-first procedure (search by concept, use what exists, build only what is missing,
         a general piece goes into the SDK) lives in one place: the kit's own skill. Its Workflow
         checklist carries the step; the planner and rule P8 point at it instead of restating it."""
-        skill = (ROOT / "plugin-kit" / "framework" / "skills" / KIT_SKILL_NAME / "SKILL.md").read_text()
+        skill = (KIT / "framework" / "skills" / KIT_SKILL_NAME / "SKILL.md").read_text()
         flow = g.section(skill, "Workflow")
         self.assertRegex(flow, r"(?i)- \[ \] .*SDK already", "the Workflow checklist asks whether the SDK already does it")
         sdk_first = " ".join(g.section(skill, "Use what the SDK already does").split())
@@ -1300,7 +958,7 @@ class Kit(unittest.TestCase):
     def test_kit_help_is_offline_and_pinned(self):
         """The kit's skill, llms files and lookup server work without the internet and describe
         this SDK: no link may lead to the Sonore repo it was derived from (other code, not ours)."""
-        fw = ROOT / "plugin-kit" / "framework"
+        fw = KIT / "framework"
         live = re.compile(r"github\.com/SonorieAI/sonore-sdk(?!/(blob|tree)/[0-9a-f]{40}/)")
         texts = [fw / "llms.txt", fw / "llms-full.txt"] + sorted((fw / "skills").rglob("*.md"))
         hits = ["%s: %s" % (f.relative_to(fw), m.group(0)) for f in texts for m in live.finditer(f.read_text())]
@@ -1397,7 +1055,7 @@ class Kit(unittest.TestCase):
                 self.assertTrue(g.cloud_folder(docs / "proj"), "this Mac's iCloud-managed Documents is found for real")
 
     def test_builders_may_use_the_kit_lookup_server(self):
-        name = g.kit_mcp_name(ROOT / "plugin-kit")
+        name = g.kit_mcp_name(KIT)
         for agent in ("gsdf-executor", "gsdf-planner"):
             fm = (ROOT / ".claude" / "agents" / (agent + ".md")).read_text().split("---")[1]
             tools = re.search(r"^tools:(.*)$", fm, re.M).group(1)
@@ -1458,7 +1116,7 @@ class Kit(unittest.TestCase):
     def test_sdk_is_ours_and_credits_its_origin(self):
         """Renamed throughout (Apache-2.0 s.6: no Sonore/Sonorie name on the product), with the
         credit kept where the licence requires it (NOTICE, s.4(d))."""
-        fw = ROOT / "plugin-kit" / "framework"
+        fw = KIT / "framework"
         credit = {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "ORIGIN", "sonore-history.md", "README.md", "CHANGELOG.md"}
         # The SDK's content is what git would ship: tracked files and new ones it does not ignore.
         # Build output (sdk/build/, ignored by the kit's .gitignore) is a product of a run, not the SDK.
@@ -1581,12 +1239,11 @@ class StepPaths(unittest.TestCase):
 
     def test_gsdf_steps_for_a_cli_only_change(self):
         verify = json.loads((ROOT / ".planning" / "config.json").read_text())["verify"]
+        self.assertEqual(set(verify), {"test", "leaks", "leaks_changed"}, "the SDK's steps live in gsdf-sdk since 3.0")
         skipped = {k: g.step_skip(s, {"bin/gsdf"}) for k, s in verify.items()}
         self.assertIsNone(skipped["test"]); self.assertIsNone(skipped["leaks_changed"])
-        for k in ("plugins", "validate", "sdk"):
-            self.assertEqual(skipped[k][0], "paths", k); self.assertTrue(skipped[k][1].startswith("no changed file under "), skipped[k])
         self.assertEqual(skipped["leaks"][0], "milestone")
-        self.assertEqual(g.step_skip(verify["kit"], {"bin/gsdf"}), None, "kit calls bin/gsdf, so a CLI change runs it")
+        self.assertEqual(g.step_skip(verify["test"], {"README.md"})[0], "paths", "a README change runs no unit tests")
 
 
 class ProductBundles(unittest.TestCase):
@@ -1611,7 +1268,7 @@ class ProductBundles(unittest.TestCase):
         g.run_clap_probe = lambda b: (0, {"lone_switch": False, "failures": []}, False, "")
         buf = io.StringIO()
         try:
-            with redirect_stdout(buf): rc = g.cmd_kit_validate(t.pl, ROOT / "plugin-kit", {"version": "x"})
+            with redirect_stdout(buf): rc = g.cmd_kit_validate(t.pl, KIT, {"version": "x"})
         finally: g.tool_path, g.run_quiet, g.run_clap_probe = saved
         return rc, buf.getvalue(), calls
 
@@ -1632,35 +1289,6 @@ class ProductBundles(unittest.TestCase):
             rc, out, calls = self.validate(t)
             self.assertEqual(rc, 1); self.assertEqual(calls, [])
             self.assertIn("FAIL validate: build/ declares no products (no build/gsdf-products-*.json) — reconfigure the build with GSDF SDK 3.1.0 or later", out)
-        finally: t.cleanup()
-
-    def test_validate_refuses_a_dev_build(self):
-        t, b = self.build()
-        try:
-            self.manifest(b)
-            (b / "A.clap" / "Contents" / "MacOS").mkdir(parents=True)
-            g.write(b / "A.clap" / "Contents" / "MacOS" / "A", "xx gsdf-tuning-reader/1 xx")
-            rc, out, calls = self.validate(t)
-            self.assertEqual(rc, 1, out)
-            self.assertIn("FAIL tuning: A.clap is a dev build (it reads tuning/values.json) — gsdf rebuild makes the release", out)
-            self.assertNotIn("FAIL tuning: A.vst3", out)
-            (b / "A.clap" / "Contents" / "MacOS" / "A").write_text("a release binary")
-            rc, out, calls = self.validate(t)
-            self.assertNotIn("FAIL tuning", out); self.assertEqual(rc, 0, out)
-        finally: t.cleanup()
-
-    def test_a_mark_split_over_the_chunk_edge_is_found(self):
-        t, b = self.build()
-        try:
-            mark = g.TUNING_MARKS[0]; size = g.TUNING_CHUNK
-            f = b / "split.bin"
-            for cut in (1, len(mark) // 2, len(mark) - 1):   # the mark straddles the edge at every offset
-                f.write_bytes(b"." * (size - cut) + mark + b"." * 10)
-                self.assertEqual(g.tuning_marks_in(f), [mark], cut)
-            f.write_bytes(b"." * (2 * size))
-            self.assertEqual(g.tuning_marks_in(f), [])
-            d = b / "B.vst3" / "Contents"; d.mkdir(parents=True); g.write(d / "x", "tuning\\values.json")
-            self.assertEqual(g.tuning_marks_in(b / "B.vst3"), [b"tuning\\values.json"])
         finally: t.cleanup()
 
     def test_install_copies_only_the_products(self):
@@ -1711,15 +1339,12 @@ class FullSuite(unittest.TestCase):
             self.assertNotEqual(t.cli("verify", "--full", "01")[0], 0); self.assertNotEqual(t.cli("verify", "--full", "--plans")[0], 0)
         finally: t.cleanup()
 
-    def test_full_fails_on_a_step_and_the_protected_file(self):
+    def test_full_fails_on_a_failing_step(self):
         t = self.repo({"plain": "true"})
         try:
             g.save_config(t.pl, {"verify": {"plain": "false"}})
             code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("FAIL plain", out)
             self.assertIn("not passed yet", t.cli("state")[1], "a failing run records nothing")
-            g.write(t.root / "th.json", "1")
-            g.save_config(t.pl, {"verify": {"plain": "true"}, "protected": ["th.json"]}); t.cli("protect", "lock"); g.write(t.root / "th.json", "2")
-            code, out = t.cli("verify", "--full"); self.assertEqual(code, 1); self.assertIn("protected file changed", out)
         finally: t.cleanup()
 
     def test_a_pass_on_an_unchanged_tree_is_not_run_again(self):
@@ -1757,32 +1382,10 @@ class FullSuite(unittest.TestCase):
     def agent_steps(self):
         return {"plain": "true", "listen": {"agent": "listen in a DAW", "milestone": True}}
 
-    def test_agent_step_records_per_commit(self):
-        t = self.repo(self.agent_steps())
-        try:
-            code, out = t.cli("verify", "01"); self.assertEqual(code, 0, out); self.assertIn("SKIP listen: milestone-only", out)
-            code, out = t.cli("verify", "--full"); self.assertEqual(code, 3); self.assertIn("AGENT listen", out)
-            self.assertIn("--full", out); self.assertNotEqual(t.cli("verify-record", "listen", "pass", "x", "--full", "--phase", "01")[0], 0)
-            self.assertEqual(t.cli("verify-record", "listen", "fail", "a click", "--full")[0], 0)
-            self.assertEqual(t.cli("verify", "--full")[0], 1, "a failed agent record fails the run")
-            t.cli("verify-record", "listen", "pass", "clean", "--full")
-            rec = json.loads((t.pl / "FULL-VERIFY.json").read_text())["listen"]
-            self.assertEqual(set(rec), {"result", "note", "at", "commit"}); self.assertEqual(rec["commit"], git_in(t.root, "rev-parse", "HEAD").strip())
-            self.assertEqual(t.cli("verify", "--full")[0], 0)
-            fs = g.mstate(t.pl)["full_suite"]; self.assertEqual(fs["commit"], rec["commit"])
-            self.assertIn("full suite: last passed %s at %s" % (fs["passed"], fs["commit"][:7]), t.cli("state")[1])
-            g.write(t.root / "src" / "new.txt", "y"); git_in(t.root, "add", "-A"); git_in(t.root, "commit", "-q", "-m", "later")
-            self.assertEqual(t.cli("verify", "--full")[0], 3, "a record counts only at the commit it was made at")
-        finally: t.cleanup()
-
     def test_close_refuses_then_archives(self):
         for track in (True, False):
             t = self.repo({"plain": "true", "listen": {"agent": "listen in a DAW", "milestone": True}}, track=track)
             try:
-                code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 3, out)
-                self.assertIn('not closed: record listen first: gsdf verify-record listen pass|fail "<what you saw>" --full', out)
-                self.assertTrue((t.pl / "ROADMAP.md").exists()); self.assertFalse((t.pl / "milestones").exists())
-                t.cli("verify-record", "listen", "pass", "clean", "--full")
                 cfg = g.config(t.pl); cfg["verify"]["plain"] = "false"; g.save_config(t.pl, cfg)
                 code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 1); self.assertIn("not closed: the full suite failed (plain)", out)
                 self.assertTrue((t.pl / "ROADMAP.md").exists()); self.assertEqual(len(list((t.pl / "phases").iterdir())), 2)
@@ -1791,6 +1394,7 @@ class FullSuite(unittest.TestCase):
                 self.assertNotEqual(t.cli("milestone", "close", "v1 fast")[0], 0); self.assertTrue((t.pl / "ROADMAP.md").exists())
                 (t.pl / "milestones" / "v1-fast").rmdir()
                 code, out = t.cli("milestone", "close", "v1 fast"); self.assertEqual(code, 0, out)
+                self.assertIn("AGENT listen", out, "an agent step is named for Claude or the user to do, not silently passed")
                 m = t.pl / "milestones" / "v1-fast"
                 self.assertTrue((m / "ROADMAP.md").exists()); self.assertFalse((t.pl / "ROADMAP.md").exists())
                 self.assertIn("quick_floor", g.mstate(t.pl), "close records which quick tasks belong to the closed milestone")
@@ -1808,330 +1412,23 @@ class FullSuite(unittest.TestCase):
         finally: t.cleanup()
 
 
-CPP_TABLE = '''// plugin
-#include <gsdf/tuning.h>
-// What a tuning session may move.
-static constexpr gsdf::TuningValue kTuning[] = {
-    {"duck_attack_ms", 5.0f, 0.1f, 100.0f, "ms"},
-    {"duck_release_ms", 120.0f, 10.0f, 1000.0f, "ms"},
-};
-int other = 1;
-'''
-
-
-def f32(x):
-    import struct
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-
-class Tune(unittest.TestCase):
-    """REQ-61/62: `gsdf tune` moves values by ear, keeps named versions and bakes them into plugin.cpp."""
-    def project(self, preset="plugin", kit=False, build="touch tune-built", cpp=CPP_TABLE, state="executed"):
-        t = Tree(order=["01"])
-        cfg = {"verify": {}, "tune_build": build}
-        if preset: cfg["preset"] = preset
-        if kit: cfg["kit"] = {"sdk_version": "x"}
-        g.save_config(t.pl, cfg)
-        if state in ("executed", "executing", "blocked"):
-            t.plan("01"); t.summary("01", status="complete" if state == "executed" else "partial")
-        g.write(t.root / "src" / "plugin.cpp", cpp)
-        return t
-
-    def tdir(self, t): return t.root / "src" / "tuning"
-
-    def run_tune(self, t, *args, plugin=None, confirm=0.5):
-        """In-process `gsdf tune ...`; `plugin` is a thread body standing in for the open dev build."""
-        import threading
-        a = g.build_parser().parse_args(["tune", *args])
-        saved = g.TUNE_CONFIRM_S; g.TUNE_CONFIRM_S = confirm
-        th = threading.Thread(target=plugin, daemon=True) if plugin else None
-        buf = io.StringIO()
-        try:
-            if th: th.start()
-            with redirect_stdout(buf):
-                try: rc = g.cmd_tune(t.pl, a)
-                except g.GsdfError as e: rc = 1; buf.write(str(e) + "\n")
-        finally:
-            g.TUNE_CONFIRM_S = saved
-            if th: th.join(5)
-        return rc, buf.getvalue()
-
-    def hears(self, t, verdict="loaded"):
-        """A stand-in for the open plugin: when values.json appears or changes, write the status file for its bytes."""
-        vf = self.tdir(t) / "values.json"; st = self.tdir(t) / "status.txt"
-        seen = vf.read_bytes() if vf.exists() else None        # what is there before the move: not news
-        def body():
-            nonlocal seen; end = time.monotonic() + 3
-            while time.monotonic() < end:
-                b = vf.read_bytes() if vf.exists() else None
-                if b is not None and b != seen:
-                    seen = b
-                    if verdict == "ignore": continue
-                    line = "loaded %s 2026-12-11T00:00:00Z" % g.fnv1a64(b) if verdict == "loaded" else \
-                           "refused %s 2026-12-11T00:00:00Z: line 3: duck_attack_ms: boom; still playing the previous values" % g.fnv1a64(b)
-                    g.write(st, "gsdf-tuning-reader/1\n%s\n" % line)
-                    return
-                time.sleep(0.005)
-        return body
-
-    def test_plugins_only(self):
-        t = self.project(preset=None, kit=False)
-        try:
-            for args in (("values",), ("start", "01"), ("versions",)):
-                code, out = t.cli("tune", *args); self.assertEqual(code, 1, out)
-                self.assertIn("gsdf tune is for plugins only (preset generic, not linked to the plugin kit)", out)
-            for preset, kit in (("plugin", False), (None, True)):
-                t2 = self.project(preset=preset, kit=kit)
-                try:
-                    code, out = t2.cli("tune", "values"); self.assertEqual(code, 0, out)
-                finally: t2.cleanup()
-        finally: t.cleanup()
-
-    def test_fnv_known_vectors(self):
-        self.assertEqual(g.fnv1a64(b"a"), "af63dc4c8601ec8c")
-        self.assertEqual(g.fnv1a64(b""), "cbf29ce484222325")
-
-    def test_table_parser_names_the_bad_line(self):
-        rows = g.tuning_rows(CPP_TABLE)
-        self.assertEqual([(r[0], r[1], r[2], r[3], r[4]) for r in rows],
-                         [("duck_attack_ms", "5.0", "0.1", "100.0", "ms"), ("duck_release_ms", "120.0", "10.0", "1000.0", "ms")])
-        with self.assertRaises(g.GsdfError) as e: g.tuning_rows("int x;\n")
-        self.assertIn("no tuning table", str(e.exception))
-        with self.assertRaises(g.GsdfError) as e: g.tuning_rows(CPP_TABLE + CPP_TABLE)
-        self.assertIn("2 tuning tables", str(e.exception))
-        bad = CPP_TABLE.replace('120.0f, 10.0f, 1000.0f, "ms"},', '120.0f,\n        10.0f, 1000.0f, "ms"},')
-        with self.assertRaises(g.GsdfError) as e: g.tuning_rows(bad)
-        self.assertIn("line 6", str(e.exception))
-
-    def test_start_needs_iterate_and_a_build_command(self):
-        t = self.project(state="planned")
-        try:
-            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("planned", out); self.assertIn("iterate", out)
-            self.assertFalse((t.root / "tune-built").exists())
-        finally: t.cleanup()
-        t = self.project(build="")
-        try:
-            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("gsdf cfg tune_build", out)
-        finally: t.cleanup()
-
-    def test_start_builds_creates_the_file_once_and_logs(self):
-        t = self.project()
-        try:
-            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 0, out)
-            self.assertTrue((t.root / "tune-built").exists()); self.assertTrue((t.pl / "logs" / "tune-build.log").exists())
-            vf = self.tdir(t) / "values.json"; text = vf.read_text()
-            self.assertIn("// duck_attack_ms  0.1 to 100 ms  (plugin.cpp: 5)", text)
-            self.assertIn("// duck_release_ms  10 to 1000 ms  (plugin.cpp: 120)", text)
-            self.assertEqual(g.tune_values_read(text), {})
-            self.assertIn("tune: session 01 started", t.cli("iter", "list", "01")[1])
-            vf.write_text(text.replace("{}", '{"duck_attack_ms": 9}'))
-            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 0, out)
-            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 9})
-        finally: t.cleanup()
-
-    def test_a_failing_build_is_reported(self):
-        t = self.project(build="echo nope; exit 3")
-        try:
-            code, out = t.cli("tune", "start", "01"); self.assertEqual(code, 1); self.assertIn("tune-build.log", out)
-            self.assertFalse((self.tdir(t) / "values.json").exists())
-        finally: t.cleanup()
-
-    def test_values_lists_rows_and_the_status(self):
-        t = self.project()
-        try:
-            t.cli("tune", "start", "01")
-            code, out = t.cli("tune", "values"); self.assertEqual(code, 0, out)
-            self.assertRegex(out, r"duck_attack_ms\s+5\s+-\s+0\.1 to 100 ms")
-            self.assertIn("no dev build has read the file yet", out)
-            self.run_tune(t, "set", "duck_attack_ms=20", plugin=self.hears(t))
-            g.write(self.tdir(t) / "status.txt", "gsdf-tuning-reader/1\nloaded abc 2026-12-11T00:00:00Z\n")
-            code, out = t.cli("tune", "values")
-            self.assertRegex(out, r"duck_attack_ms\s+5\s+20\s+0\.1 to 100 ms"); self.assertIn("loaded abc 2026-12-11T00:00:00Z", out)
-        finally: t.cleanup()
-
-    def test_set_refuses_bad_input_and_leaves_the_file_alone(self):
-        t = self.project()
-        try:
-            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"; before = vf.read_bytes()
-            for args, words in ((("duck_nope=1",), "no such"), (("duck_attack_ms=fast",), "number"), (("duck_attack_ms=500",), "outside 0.1 to 100 ms"),
-                                (("duck_release_ms=9",), "outside 10 to 1000 ms"), (("duck_attack_ms",), "name=value"),
-                                (("duck_attack_ms=nan",), "number"), (("duck_attack_ms=5", "duck_release_ms=5000"), "5000")):
-                code, out = t.cli("tune", "set", *args); self.assertEqual(code, 1, (args, out)); self.assertIn(words, out)
-                self.assertEqual(vf.read_bytes(), before, "the file is untouched: " + str(args))
-        finally: t.cleanup()
-
-    def test_set_is_heard_refused_or_unconfirmed(self):
-        t = self.project()
-        try:
-            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"
-            rc, out = self.run_tune(t, "set", "duck_release_ms=400", "duck_attack_ms=20", plugin=self.hears(t))
-            self.assertEqual(rc, 0, out)
-            self.assertIn("duck_release_ms 120 → 400 ms", out); self.assertIn("duck_attack_ms 5 → 20 ms", out); self.assertIn("heard: the dev build loaded it", out)
-            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 20, "duck_release_ms": 400})
-            self.assertLess(vf.read_text().index('"duck_attack_ms"'), vf.read_text().index('"duck_release_ms"'), "keys in table order")
-            # a second move merges with the first and reports from the value that was playing
-            rc, out = self.run_tune(t, "set", "duck_release_ms=250", plugin=self.hears(t))
-            self.assertIn("duck_release_ms 400 → 250 ms", out)
-            self.assertEqual(g.tune_values_read(vf.read_text()), {"duck_attack_ms": 20, "duck_release_ms": 250})
-            rc, out = self.run_tune(t, "set", "duck_attack_ms=30", plugin=self.hears(t, "refused"))
-            self.assertEqual(rc, 1, out); self.assertIn("line 3: duck_attack_ms: boom", out)
-            rc, out = self.run_tune(t, "set", "duck_attack_ms=31", plugin=self.hears(t, "ignore"), confirm=0.15)
-            self.assertEqual(rc, 3, "written but not heard is not success (review 2026-12-11): " + out)
-            self.assertIn("written, NOT heard: no dev build confirmed it within 0.15 s", out)
-            self.assertIn("reads the tuning folder beside the first source of gsdf_add_plugin", out)
-            # a value in the file whose row left plugin.cpp is named, not dropped silently
-            vf.write_text('{"duck_attack_ms": 20, "old_knob": 3}\n')
-            rc, out = self.run_tune(t, "set", "duck_release_ms=200", plugin=self.hears(t))
-            self.assertIn("dropped old_knob: plugin.cpp has no such tuning value", out)
-        finally: t.cleanup()
-
-    def test_range_accepts_every_float32_up_to_its_largest(self):
-        # review 2026-12-11: an unsourced 3.4e38 cap refused valid float32 values between it and FLT_MAX.
-        rows = [("x", "0", "-3.4028234663852886e38", "3.4028234663852886e38", "", 0)]
-        g.tune_range("x", 3.40282e38, rows)
-        with self.assertRaises(g.GsdfError): g.tune_range("x", 3.5e38, rows)
-
-    def test_the_default_wait_is_one_second(self):
-        self.assertEqual(g.TUNE_CONFIRM_S, 1.0)
-
-    def test_set_without_a_started_session_makes_the_file(self):
-        t = self.project()
-        try:
-            rc, out = self.run_tune(t, "set", "duck_attack_ms=7", plugin=self.hears(t))
-            self.assertEqual(rc, 0, out); self.assertEqual(g.tune_values_read((self.tdir(t) / "values.json").read_text()), {"duck_attack_ms": 7})
-        finally: t.cleanup()
-
-    def test_log_shows_in_the_iteration_list(self):
-        t = self.project()
-        try:
-            code, out = t.cli("tune", "log", "01", "duck lets go too fast → release 120 → 400"); self.assertEqual(code, 0, out)
-            self.assertIn("tune: duck lets go too fast → release 120 → 400", t.cli("iter", "list", "01")[1])
-        finally: t.cleanup()
-
-    def test_versions_save_load_and_ab(self):
-        t = self.project()
-        try:
-            t.cli("tune", "start", "01"); vf = self.tdir(t) / "values.json"
-            self.run_tune(t, "set", "duck_release_ms=400", plugin=self.hears(t)); self.assertEqual(self.run_tune(t, "save", "slow")[0], 0)
-            self.run_tune(t, "set", "duck_release_ms=40", "duck_attack_ms=2", plugin=self.hears(t)); self.assertEqual(self.run_tune(t, "save", "fast")[0], 0)
-            a, b = (self.tdir(t) / "versions" / "slow.json").read_bytes(), (self.tdir(t) / "versions" / "fast.json").read_bytes()
-            self.assertNotEqual(a, b)
-            rc, out = self.run_tune(t, "save", "slow"); self.assertEqual(rc, 1); self.assertIn("--replace", out)
-            self.assertEqual((self.tdir(t) / "versions" / "slow.json").read_bytes(), a)
-            for bad in ("Slow", "X1", "a b", "a_b", "x.y"):
-                rc, out = self.run_tune(t, "save", bad); self.assertEqual(rc, 1, bad); self.assertIn("a-z0-9", out)
-            for name, want in (("slow", a), ("fast", b), ("slow", a)):
-                rc, out = self.run_tune(t, "load", name, plugin=self.hears(t)); self.assertEqual(rc, 0, out)
-                self.assertIn("playing " + name, out); self.assertIn("heard: the dev build loaded it", out)
-                self.assertEqual(vf.read_bytes(), want, "loading %s leaves the file byte-equal to the version" % name)
-            rc, out = self.run_tune(t, "versions"); self.assertEqual(rc, 0, out)
-            lines = out.splitlines(); slow = [l for l in lines if l.startswith("slow")][0]; fast = [l for l in lines if l.startswith("fast")][0]
-            self.assertIn("duck_release_ms 400", slow); self.assertIn("playing", slow); self.assertNotIn("playing", fast)
-            self.assertIn("duck_attack_ms 2", fast)
-            rc, out = self.run_tune(t, "load", "nope"); self.assertEqual(rc, 1); self.assertIn("slow", out)
-            rc, out = self.run_tune(t, "save", "slow", "--replace"); self.assertEqual(rc, 0, out)
-        finally: t.cleanup()
-
+class KitInstall(unittest.TestCase):
     def test_kit_install_takes_the_named_build_folder(self):
-        t = Tree(order=["01"]); b = t.root / "build-tune"
+        t = Tree(order=["01"]); b = t.root / "build-other"
         try:
             (b / "A.clap").mkdir(parents=True)
             g.write(b / "gsdf-products-Release.json", json.dumps({"format": 1, "products": [{"plugin": "A", "target": "A", "format": "clap", "path": str((b / "A.clap").resolve())}]}))
-            prods, _, mans = g.product_bundles(t.root, build="build-tune")
+            prods, _, mans = g.product_bundles(t.root, build="build-other")
             self.assertEqual([p[0].name for p in prods], ["A.clap"]); self.assertEqual(mans, ["gsdf-products-Release.json"])
             self.assertEqual(g.product_bundles(t.root)[2], [], "the default stays build/")
             dest = t.root / "dest"; saved = g.install_destinations
             g.install_destinations = lambda: {"clap": str(dest)}
             try:
-                with redirect_stdout(io.StringIO()): n = g.kit_install(t.root, build="build-tune")
+                with redirect_stdout(io.StringIO()): n = g.kit_install(t.root, build="build-other")
             finally: g.install_destinations = saved
             self.assertEqual(n, 1); self.assertTrue((dest / "A.clap").exists())
-            args = g.build_parser().parse_args(["kit", "install", "--build", "build-tune"]); self.assertEqual(args.build, "build-tune")
+            args = g.build_parser().parse_args(["kit", "install", "--build", "build-other"]); self.assertEqual(args.build, "build-other")
         finally: t.cleanup()
-
-    def test_settings_and_preset_defaults(self):
-        self.assertEqual(g.SET["tune_source"][1], "src/plugin.cpp"); self.assertEqual(g.SET["tune_build"][1], "")
-        cfg = json.loads((ROOT / ".claude/skills/gsdf-templates/presets/plugin/config.json").read_text())
-        self.assertEqual(cfg["tune_source"], "src/plugin.cpp")
-        self.assertIn("-DGSDF_TUNING=ON", cfg["tune_build"]); self.assertIn("gsdf kit install --build build-tune", cfg["tune_build"])
-        for ig in (ROOT / ".gitignore", ROOT / "plugin-kit/framework/sdk/cmake/templates/gitignore.in"):
-            self.assertIn("build-tune/", ig.read_text()); self.assertIn("tuning/status.txt", ig.read_text())
-
-    # ---- bake (task 2)
-    VALUES = {"duck_attack_ms": 7.3, "duck_release_ms": 333.3333}
-
-    def test_bake_text_writes_round_trip_floats_marked(self):
-        new, moves = g.tune_bake_text(CPP_TABLE, self.VALUES, "03", "2026-12-11")
-        rows = g.tuning_rows(new)
-        for (name, val, *_), want in zip(rows, (7.3, 333.3333)):
-            self.assertRegex(val, r"[.e]"); self.assertEqual(f32(float(val)), f32(want), name)
-        self.assertEqual([m[0] for m in moves], ["duck_attack_ms", "duck_release_ms"])
-        lines = new.splitlines()
-        for i, l in enumerate(lines):
-            if l.strip().startswith('{"duck_'): self.assertEqual(lines[i - 1].strip(), "// set by ear, 2026-12-11, tuning session 03")
-        # every other byte unchanged: drop the added lines and the value text, compare
-        stripped = "\n".join(l for l in lines if "set by ear" not in l)
-        self.assertEqual(re.sub(r'(\{"duck_\w+", )[^,]+f,', r"\1X,", stripped), re.sub(r'(\{"duck_\w+", )[^,]+f,', r"\1X,", CPP_TABLE.rstrip("\n")))
-        self.assertIn("{\"duck_attack_ms\", 7.3f, 0.1f, 100.0f, \"ms\"},", new)
-
-    def test_bake_whole_numbers_get_a_point_and_old_marks_are_replaced(self):
-        new, _ = g.tune_bake_text(CPP_TABLE, {"duck_release_ms": 400}, "03", "2026-12-11")
-        self.assertIn('{"duck_release_ms", 400.0f, 10.0f', new)
-        self.assertEqual(new.count("set by ear"), 1)
-        again, _ = g.tune_bake_text(new, {"duck_release_ms": 250}, "04", "2026-12-12")
-        self.assertEqual(again.count("set by ear"), 1); self.assertIn("// set by ear, 2026-12-12, tuning session 04", again)
-        self.assertNotIn("2026-12-11", again)
-        # an unmoved row (the file repeats plugin.cpp's own value) is left alone
-        same, moves = g.tune_bake_text(CPP_TABLE, {"duck_attack_ms": 5, "duck_release_ms": 400}, "03", "2026-12-11")
-        self.assertEqual([m[0] for m in moves], ["duck_release_ms"]); self.assertIn('{"duck_attack_ms", 5.0f,', same); self.assertEqual(same.count("set by ear"), 1)
-
-    def test_bake_round_trips_for_many_floats(self):
-        rnd = random.Random(7)
-        for _ in range(300):
-            v = rnd.choice((rnd.uniform(0.1, 100), rnd.uniform(10, 1000), 10 ** rnd.uniform(-1, 3)))
-            new, _ = g.tune_bake_text(CPP_TABLE.replace("0.1f, 100.0f", "0.0f, 100000.0f").replace("10.0f, 1000.0f", "0.0f, 100000.0f"), {"duck_release_ms": v}, "01", "2026-12-11")
-            got = [r for r in g.tuning_rows(new) if r[0] == "duck_release_ms"][0][1]
-            self.assertEqual(f32(float(got)), f32(v), (v, got))
-
-    def baked(self, values_json, cpp=CPP_TABLE):
-        t = self.project(cpp=cpp); t.cli("tune", "start", "01")
-        vf = self.tdir(t) / "values.json"; vf.write_text(vf.read_text().replace("{}", values_json))
-        return t, vf
-
-    def test_bake_cli_writes_resets_logs_and_says_next(self):
-        t, vf = self.baked('{"duck_attack_ms": 7.3, "duck_release_ms": 333.3333}')
-        try:
-            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0, out)
-            cpp = (t.root / "src" / "plugin.cpp").read_text(); self.assertIn("// set by ear, %s, tuning session 01" % time.strftime("%Y-%m-%d"), cpp)
-            self.assertTrue(out.rstrip().endswith("next: gsdf rebuild installs the release build"), out)
-            self.assertEqual(g.tune_values_read(vf.read_text()), {}); self.assertIn("(plugin.cpp: 7.3)", vf.read_text())
-            log = t.cli("iter", "list", "01")[1]; self.assertIn("tune: baked duck_attack_ms 5 → 7.3, duck_release_ms 120 → 333.3333", log); self.assertIn("into src/plugin.cpp", log)
-            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0); self.assertIn("nothing to bake", out)
-        finally: t.cleanup()
-
-    def test_bake_nothing_and_out_of_range(self):
-        t, vf = self.baked("{}")
-        try:
-            before = (t.root / "src" / "plugin.cpp").read_bytes()
-            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 0); self.assertIn("nothing to bake", out)
-            vf.write_text(vf.read_text().replace("{}", '{"duck_attack_ms": 5.0}')); code, out = t.cli("tune", "bake", "01"); self.assertIn("nothing to bake", out)
-            vf.write_text(vf.read_text().replace('{"duck_attack_ms": 5.0}', '{"duck_attack_ms": 7, "duck_release_ms": 5000}'))
-            code, out = t.cli("tune", "bake", "01"); self.assertEqual(code, 1); self.assertIn("duck_release_ms", out); self.assertIn("5000", out)
-            self.assertEqual((t.root / "src" / "plugin.cpp").read_bytes(), before)
-        finally: t.cleanup()
-
-    def test_bake_restores_plugin_cpp_when_the_read_back_differs(self):
-        t, vf = self.baked('{"duck_attack_ms": 7.3}')
-        saved = g.f32_text
-        try:
-            before = (t.root / "src" / "plugin.cpp").read_bytes(); vbefore = vf.read_bytes()
-            g.f32_text = lambda x: saved(x)[:-1]          # drops the last digit
-            a = g.build_parser().parse_args(["tune", "bake", "01"]); buf = io.StringIO()
-            with redirect_stdout(buf):
-                with self.assertRaises(g.GsdfError) as e: g.cmd_tune(t.pl, a)
-            self.assertIn("does not read back", str(e.exception))
-            self.assertEqual((t.root / "src" / "plugin.cpp").read_bytes(), before); self.assertEqual(vf.read_bytes(), vbefore, "the values stay")
-        finally: g.f32_text = saved; t.cleanup()
 
 
 if __name__ == "__main__":

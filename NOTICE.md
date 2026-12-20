@@ -34,13 +34,9 @@ up a project mid-phase under either one without a migration step. It never renam
 deletes a file it did not create. Where the two projects' formats differ, GSDF reads both and
 writes back in whichever format the file already uses.
 
-## GSDF SDK (plugin kit), derived from the Sonore SDK
+## GSDF SDK
 
-Sonore SDK: Copyright Sonorie — https://github.com/SonorieAI/sonore-sdk — Apache-2.0.
-
-`plugin-kit/framework/` is the GSDF SDK, a derived work of the Sonore SDK taken at upstream
-commit 530e3662ef20 (`plugin-kit/framework/ORIGIN`), redistributed under Apache-2.0 with its
-LICENSE, NOTICE and THIRD_PARTY_NOTICES.md. Every file was modified by Daftsins (renamed to
-`gsdf`, marketplace licensing removed, and the changes in `plugin-kit/framework/sdk/CHANGELOG.md`).
-"Sonore" and "Sonorie" are Sonorie's names, used only to credit the origin; the GSDF SDK is not an
-official Sonore distribution and is not endorsed by Sonorie.
+The GSDF SDK, derived from the Sonore SDK (Copyright Sonorie, https://github.com/SonorieAI/sonore-sdk,
+Apache-2.0), lives in its own repository since GSDF 3.0: https://github.com/Daftsins/gsdf-sdk. Its
+LICENSE, NOTICE and THIRD_PARTY_NOTICES.md travel with it there. GSDF installs it by cloning that
+repository at the version named in `SDK_REF`; no SDK file is in this repository.

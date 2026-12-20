@@ -17,7 +17,7 @@ BLOCK = CL / "CLAUDE.gsdf.md"
 TEMPLATES = sorted((CL / "skills" / "gsdf-templates").rglob("*.md"))
 BUDGETED = COMMANDS + AGENTS + [BLOCK]
 ALL = BUDGETED + TEMPLATES
-WORD_BUDGET = 7500
+WORD_BUDGET = 4800   # 2.3.1 carried 7420 words; 3.0 keeps the always-read prose short
 
 BANNED = [("vault", re.I), ("Living Brain", re.I), ("FINDINGS", 0), ("FINDING:", 0), ("params.lock", 0),
           ("gsdf params", 0), ("gsdf trace", 0), ("gsdf adopt", 0), ("state set", 0), ("state position", 0),
@@ -67,11 +67,11 @@ def gsdf_calls(text):
 class Docs(unittest.TestCase):
     def test_files_exist(self):
         names = {f.stem for f in COMMANDS}
-        self.assertEqual(names, {"approve", "auto", "cfg", "discuss", "execute", "help", "iterate", "new-project",
-                                 "pause", "plan", "progress", "quick", "resume", "tune", "update"})
+        self.assertEqual(names, {"approve", "auto", "execute", "help", "iterate", "new-project",
+                                 "pause", "plan", "progress", "quick", "resume", "update"})
         self.assertTrue(BLOCK.exists())
         self.assertFalse((CL / "skills" / "gsdf-templates" / "FINDINGS.template.md").exists())
-        self.assertTrue((CL / "skills" / "gsdf-templates" / "REVIEW.md").exists())
+        self.assertEqual({f.stem for f in AGENTS}, {"gsdf-planner", "gsdf-executor", "gsdf-reviewer"})
 
     def test_every_gsdf_call_resolves(self):
         top = subparsers(gsdf.build_parser())
@@ -117,129 +117,64 @@ class Docs(unittest.TestCase):
     def test_agent_frontmatter(self):
         ex = (CL / "agents" / "gsdf-executor.md").read_text()
         fm = ex.split("---")[1]
-        self.assertRegex(fm, r"(?m)^model: sonnet$")
+        self.assertRegex(fm, r"(?m)^model: opus$")
         self.assertRegex(fm, r"(?m)^tools: ")
+        rv = (CL / "agents" / "gsdf-reviewer.md").read_text().split("---")[1]
+        tools = re.search(r"(?m)^tools: (.*)$", rv).group(1)
+        self.assertNotRegex(tools, r"\b(Write|Edit)\b", "the reviewer reads, it never edits")
 
 
 class WhatRunsWhen(unittest.TestCase):
-    """REQ-55/57: the commands and the model doc say which steps run when. The behaviour itself is tested in
-    test_core.py (Limits, StepPaths, ProductBundles, FullSuite); every gsdf call these files name is resolved
-    by Docs.test_every_gsdf_call_resolves, which reads all of them."""
+    """The 3.0 loop, as the commands say it. The behaviour itself is tested in test_core.py; every gsdf call
+    these files name is resolved by Docs.test_every_gsdf_call_resolves."""
     def words(self, rel):
         return " ".join((ROOT / rel).read_text().split())
 
-    def test_approve(self):
-        t = self.words(".claude/commands/gsdf/approve.md")
-        self.assertIn("runs every plan's shell checks and only the steps for the areas the phase touched", t)
-        self.assertIn("lists each skipped step with its reason", t)
-        self.assertIn("a step that ran and failed blocks", t)
-        self.assertNotIn("runs every config step", t)
-
-    def test_iterate(self):
-        t = self.words(".claude/commands/gsdf/iterate.md")
-        self.assertIn("tests next to what you touched", t)
-        self.assertIn("approve runs the steps for the areas you touched", t)
-        self.assertIn("the full suite runs at milestone close", t)
-        self.assertNotIn("it runs everything before anything is committed", t)
-
-    def test_execute(self):
+    def test_execute_builds_one_plan_in_the_session(self):
         t = self.words(".claude/commands/gsdf/execute.md")
-        self.assertIn("`gsdf verify N` runs the steps for what the phase touched", t)
-        self.assertIn("a step stopped at its limit is a FAIL", t)
+        self.assertIn("**One plan to build** (the normal case): build it yourself, in this session", t)
+        self.assertIn("one `gsdf-executor` per plan, all in one message", t)
+        self.assertIn("fix it here, in this session", t, "a blocked plan is finished where the context is, not re-planned")
+        self.assertIn("`gsdf verify N` runs the verify steps for what changed", t)
 
-    def test_auto(self):
-        row = next(l for l in (ROOT / ".claude/commands/gsdf/auto.md").read_text().splitlines() if l.startswith("| `milestone-done`"))
-        self.assertIn("gsdf milestone close", row); self.assertIn("full suite", row); self.assertIn("the user's call", row)
+    def test_approve_has_a_fresh_eyes_reviewer(self):
+        t = self.words(".claude/commands/gsdf/approve.md")
+        self.assertIn("`gsdf verify N --plans`", t)
+        self.assertIn("Spawn one `gsdf-reviewer`", t)
+        self.assertNotIn("/code-review", t)
+        r = self.words(".claude/agents/gsdf-reviewer.md")
+        self.assertIn("A patch over a symptom", r); self.assertIn("No style", r)
 
-    def test_progress(self):
+    def test_iterate_finds_the_cause_without_a_gate(self):
+        t = self.words(".claude/commands/gsdf/iterate.md")
+        self.assertIn("Find the mechanism", t); self.assertIn("--cause", t)
+        self.assertIn("Two tries that didn't cure it: stop patching that spot", t)
+        for gone in ("gsdf fix", "gsdf red", "third fix"): self.assertNotIn(gone, t)
+
+    def test_progress_closes_the_milestone_and_picks_up_a_pause(self):
         t = self.words(".claude/commands/gsdf/progress.md")
-        self.assertIn('`gsdf milestone close "<name>"`', t)
-        self.assertIn("runs `gsdf verify --full` and refuses on a failure", t)
-        self.assertIn("exit 3", t)
-        self.assertIn("listening check in a DAW", t)
-        self.assertIn('`gsdf verify-record <key> pass|fail "<what you saw>" --full`', t)
-        self.assertNotIn("plain `mv`", t)
+        self.assertIn('`gsdf milestone close "<name>"`', t); self.assertIn("continue-here.md", t)
 
     def test_core_model(self):
         t = self.words("docs/CORE-MODEL.md")
         for need in ("`verify_timeout`", "SIGTERM", "SIGKILL after 10 s", "`paths`", "`milestone`", "gsdf cfg verify.<step>.paths",
-                     "skipped with its reason", "`gsdf verify --full`", "`FULL-VERIFY.json`", "`full_suite`", "`gsdf milestone close`"):
+                     "skipped with its reason", "`gsdf verify --full`", "`full_suite`", "`gsdf milestone close`"):
             self.assertIn(need, t)
-        self.assertRegex(t, r"(?s)## 1\. Layout.*FULL-VERIFY\.json.*milestones/<name>/.*## 2\.")
-        self.assertNotIn("default 900 s", t)
+        for gone in ("verify-record", "gsdf protect accept", "gsdf fix start", "--supersede"): self.assertNotIn(gone, t)
+        self.assertRegex(t, r"## 8\. Root causes \(no gates since 3\.0\).*are gone")
 
 
-class TuningSource(unittest.TestCase):
-    """REQ-63: "set by ear, <date>, tuning session N" is a source; tuned and empirical still flag."""
-    SRC = "set by ear, <date>, tuning session N"
+class ManualTuning(unittest.TestCase):
+    """Tuning by ear is manual since 3.0: the value changes in the kTuning table, a rebuild, a listen."""
+    def test_no_tune_command_left(self):
+        self.assertFalse((CL / "commands" / "gsdf" / "tune.md").exists())
+        for f in ALL: self.assertNotIn("/gsdf:tune", f.read_text(), f.name)
+        self.assertNotIn("tune", subparsers(gsdf.build_parser()))
 
-    def words(self, rel):
-        return " ".join((CL / rel).read_text().split())
-
-    def flag_words(self):
-        """The flag words REVIEW.md's 'Unexplained constants' item quotes."""
-        text = (CL / "skills/gsdf-templates/REVIEW.md").read_text()
-        item = " ".join(text[text.index("2. **Unexplained constants.**"):text.index("\n3. ")].split())
-        return [w.lower() for w in re.findall(r'"([a-z]+)"', item)]
-
-    def review_flags(self, comment):
-        if "set by ear," in comment and "tuning session" in comment:
-            return False
-        return any(w in comment.lower() for w in self.flag_words())
-
-    def test_rules_name_the_source(self):
-        self.assertIn(self.SRC, self.words("skills/gsdf-templates/RULES.md"))
-
-    def test_review_accepts_it_and_still_flags(self):
-        t = self.words("skills/gsdf-templates/REVIEW.md")
-        self.assertIn(self.SRC, t)
-        for w in ("tuned", "empirical"):
-            self.assertIn(w, self.flag_words())
-
-    def test_plugin_rules_say_how_it_differs_from_p1(self):
-        t = self.words("skills/gsdf-templates/presets/plugin/RULES.md")
-        self.assertIn("set by ear", t)
-        self.assertRegex(t, r"(?i)by ear[^.]*P1|P1[^.]*by ear")
-        self.assertIn("P5", t)
-
-    def test_the_flag_helper_can_fail(self):
-        self.assertTrue(self.review_flags("// tuned by ear"))
-        self.assertTrue(self.review_flags("// empirical"))
-        self.assertFalse(self.review_flags("// set by ear, 2026-12-11, tuning session 03"))
-
-
-class TuneStep(unittest.TestCase):
-    """REQ-59/64: /gsdf:tune exists and every doc a plugin maker meets describes the step."""
-    def text(self, rel):
-        return (ROOT / rel).read_text()
-
-    def test_command(self):
-        t = self.text(".claude/commands/gsdf/tune.md")
-        self.assertIn('argument-hint: "[N]"', t)
-        self.assertLessEqual(len(t.split()), 350)
-
-    def test_help_lists_it_between_iterate_and_approved(self):
-        t = self.text(".claude/commands/gsdf/help.md")
-        self.assertIn("/gsdf:tune", t)
-        self.assertRegex(t, r"\[iterate\][^\n]*\[tune\][^\n]*approved")
-
-    def test_docs_mention_it(self):
-        for rel in (".claude/commands/gsdf/iterate.md", ".claude/commands/gsdf/approve.md", ".claude/commands/gsdf/new-project.md",
-                    ".claude/skills/gsdf-templates/presets/plugin/PRESET.md"):
-            self.assertIn("/gsdf:tune", self.text(rel), rel)
-
-    def test_sdk_docs_describe_it(self):
-        for rel in ("plugin-kit/framework/skills/gsdf-sdk/SKILL.md", "plugin-kit/framework/sdk/docs/guides/tuning.md"):
-            t = self.text(rel)
-            for need in ("gsdf::TuningValue", "GSDF_TUNING", "set by ear"):
-                self.assertIn(need, t, rel)
-        self.assertNotIn("reads no tuning file and the release bakes nothing in",
-                         self.text("plugin-kit/framework/skills/gsdf-sdk/SKILL.md"))
-
-
-if __name__ == "__main__":
-    unittest.main()
-
+    def test_docs_say_how(self):
+        for rel in ("commands/gsdf/iterate.md", "skills/gsdf-templates/presets/plugin/PRESET.md"):
+            t = " ".join((CL / rel).read_text().split()); self.assertIn("kTuning", t, rel); self.assertIn("set by ear, <date>", t, rel)
+        self.assertIn("set by ear, <date>", (CL / "skills" / "gsdf-templates" / "RULES.md").read_text(), "a by-ear value counts as a source")
 
 DUP = re.compile(r"^(?P<stem>.+) \d+(?P<ext>(\.[^/ ]+)*)$")
 
@@ -254,6 +189,8 @@ def finder_duplicates(paths):
         if m and ((parent + "/" if parent else "") + m.group("stem") + m.group("ext")) in have:
             out.append(p)
     return out
+
+
 
 
 class Hygiene(unittest.TestCase):
@@ -283,7 +220,7 @@ class Hygiene(unittest.TestCase):
         """Hand edits of config.json lost keys; an agent told to run install.sh installed GSDF into
         a project. Commands, agents and skills use `gsdf cfg` and `gsdf update`."""
         import re
-        docs = list((ROOT / ".claude").rglob("*.md")) + list((ROOT / "plugin-kit" / "framework" / "skills").rglob("*.md"))
+        docs = list((ROOT / ".claude").rglob("*.md")) + list((gsdf.kit_root() / "framework" / "skills").rglob("*.md"))
         bad = []
         for f in docs:                       # paragraphs, joined: an instruction wraps across lines
             paras = re.split(r"\n\s*\n", f.read_text())
@@ -293,8 +230,7 @@ class Hygiene(unittest.TestCase):
                 if "install.sh" in line and "never" not in line.lower() and "--global" not in line:
                     bad.append("%s ¶%d install.sh: %s" % (f.relative_to(ROOT), n, line.strip()[:140]))
         self.assertEqual(bad, [])
-        for a in ("gsdf-planner.md", "gsdf-executor.md"):
-            self.assertIn("gsdf update", (ROOT / ".claude" / "agents" / a).read_text(), "%s says how GSDF and its kit are refreshed" % a)
+        self.assertIn("gsdf update", (ROOT / ".claude" / "agents" / "gsdf-executor.md").read_text(), "the builder says how GSDF and its SDK are refreshed")
 
     def test_install_replaces_what_it_owns(self):
         """A file GSDF stopped shipping must not survive a reinstall in the folders GSDF owns."""
@@ -302,7 +238,7 @@ class Hygiene(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             home, proj = Path(t) / "home", Path(t) / "proj"
             home.mkdir(); proj.mkdir()
-            env = dict(os.environ, HOME=str(home))
+            env = dict(os.environ, HOME=str(home), GSDF_SDK_REPO=str(gsdf.kit_root()), GSDF_SKIP_TOOLS="1")
             run = lambda: subprocess.run(["bash", str(ROOT / "install.sh"), str(proj)], env=env, capture_output=True, text=True)
             r = run(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             cl = proj / ".claude"

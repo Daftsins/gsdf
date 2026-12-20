@@ -46,3 +46,12 @@ gsdf migrate && gsdf migrate --apply && gsdf check && gsdf next --why
 - **`state.json` is gsdf's; STATE.md is the user's.** gsdf never edits prose it doesn't own.
 - **Checks print one line when they pass.** Every line printed is paid for in every session.
 - **No commits during execute or iterate.** One commit per phase, at approve, in the user's voice.
+- **Instructions over gates.** 2.x grew 108 refusals and four root-cause commands; measured, a fix
+  through them took a median 9.4 minutes against 0.3 for a plain turn, and the model found the
+  causes without them. A new rule starts as a plain sentence in `RULES.md` or a command; it becomes
+  a CLI refusal only if real sessions show the sentence is ignored, and the time it costs is
+  measured first. Prompts stay plain: no capitals or "IMPORTANT", no "think hard" (effort is a
+  setting in each agent's frontmatter).
+- **The SDK is its own repo** (`gsdf-sdk`). GSDF pins the version it installs in `SDK_REF`; an SDK
+  change ships in gsdf-sdk first (its `tests/test_sdk.sh` and `tests/test_kit.sh` green), then
+  `SDK_REF` moves in a GSDF release.

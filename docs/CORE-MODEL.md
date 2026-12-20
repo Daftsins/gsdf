@@ -1,4 +1,4 @@
-# GSDF 2.0 core model — the contract the CLI implements
+# GSDF 3 core model — the contract the CLI implements
 
 Every rule here has one owner in `bin/gsdf`. Tolerant reading lives only in `gsdf migrate`;
 everything else reads the strict format, and everything gsdf writes is read back through the
@@ -9,12 +9,13 @@ same parser before the command returns.
 ```
 .planning/
   PROJECT.md  REQUIREMENTS.md (optional)  ROADMAP.md  STATE.md (human notes only)
-  config.json         settings, verify steps, preset, protected files
+  config.json         settings, verify steps, preset
   state.json          machine state, written only by gsdf: {"active": "<id>", "mode": "...", "since": "...", "full_suite": {...}}
-  FULL-VERIFY.json    agent records of `gsdf verify --full`, each with the commit it was made at
-  protected.lock      sha256 of protected files (never-loosen gate)
+  verify-passed.json  commands that passed on a tree fingerprint (verify reuses them on the same tree)
+  continue-here.md    a /gsdf:pause handoff, read by `gsdf context` and cleared by /gsdf:progress
   phases/<id>-<slug>/ <id>-CONTEXT.md  <id>-RESEARCH.md  <id>-<pp>-PLAN.md  <id>-<pp>-SUMMARY.md
-                      <id>-ITERATIONS.md  <id>-SKIPPED.md  <id>-RED.json  <id>-VERIFY.json
+                      <id>-ITERATIONS.md  <id>-SKIPPED.md
+                      (2.x's <id>-RED.json, <id>-VERIFY.json, FULL-VERIFY.json, protected.lock are ignored)
   quick/NNN-<slug>/
   milestones/<name>/  archived roadmap + phases (`gsdf milestone close`); never read by routing
   logs/               full verify/rebuild output (gitignored)
@@ -48,13 +49,13 @@ never read from it (approve ticks a human-facing `Status: done` line for readers
 | `skipped` | `<id>-SKIPPED.md` exists |
 | `complete` | `<id>-ITERATIONS.md` has `status: approved` |
 | `unplanned` | no PLAN files |
-| `blocked` | any summary has status `blocked` or `partial` (and no newer superseding plan) |
+| `blocked` | any summary has status `blocked` or `partial` (finishing the plan and setting its summary to `complete` clears it) |
 | `executed` | every non-superseded plan has a `complete` summary |
 | `executing` | some plan has a summary or `mode` is execute for this phase |
 | `planned` | plans exist, no summaries |
 
 Summary `status` ∈ {complete, partial, blocked, superseded}; anything else is a lint error.
-A plan whose summary is `superseded` is ignored by state, waves, verify and lint.
+A plan whose summary is `superseded` (written by 2.x) is ignored by state, waves, verify and lint.
 
 ## 5. Routing (owner: `route`) — `gsdf next`
 
@@ -68,10 +69,6 @@ verb(P): unplanned→plan  planned|executing→execute  blocked→blocked  execu
 P unplanned|planned with a `**Waits for**: <path> <id>` whose phase there is not
   complete|skipped                    → waiting (the reason names it); work under way never waits
 ```
-`gsdf phase retire <id> "<reason>"` moves a phase dir to `phases/.retired/` (its phase left the
-roadmap, or the id now means new work; never an approved phase). `gsdf plans <id> --supersede
-<plan> --why "<reason>"` marks a plan as replaced: one that never ran, or a `blocked`/`partial` one
-(its summary is kept, `was:` names the old status); a `complete` plan is never replaced.
 No other heuristic. A PLAN file alone never makes a phase "started". Writing plans ahead for a
 later phase does not move the pointer.
 
@@ -100,8 +97,8 @@ moves the pointer to the next open phase in ROADMAP order, mode idle), `gsdf pha
   the limit the whole process group gets SIGTERM, then SIGKILL after 10 s, and the step FAILs as
   stopped. Output: `PASS <key> (Ns)` or `FAIL <key> (exit N)` + error lines + last 30 lines; full
   output in `logs/verify-<key>.log`.
-- `{"agent": "<what to check>"}` → listed as an agent step; Claude performs it and records
-  `gsdf verify-record <key> pass|fail "<note>"` (stored in `<id>-VERIFY.json`).
+- `{"agent": "<what to check>"}` → listed as `AGENT <key>`: Claude performs it (editor, MCP, a
+  screenshot) or asks the user, and says what was seen in its report. Nothing records it.
 - `{"skip": "<reason>"}` → printed as `SKIP <key>: <reason>`.
 - Two optional keys, set with `gsdf cfg verify.<step>.paths <path>...` and
   `gsdf cfg verify.<step>.milestone on|off`: `paths` (a folder ends in `/`; a file or glob otherwise)
@@ -110,33 +107,25 @@ moves the pointer to the next open phase in ROADMAP order, mode idle), `gsdf pha
   HEAD, plus new files) is under its `paths`. A step with no `paths` always runs. Each step not run
   is printed `SKIP <key>` and skipped with its reason; the last line counts ran and skipped.
   With no git history every step runs. Plan checks always run under `--plans`.
-Exit: 0 all pass, 1 any fail, 3 agent steps unrecorded, 2 nothing configured.
+Exit: 0 all shell steps pass, 1 any fail, 2 nothing configured.
 `--plans` also runs every non-superseded plan's shell verifies.
 A command that passed on the same tree (HEAD, the uncommitted diff and untracked files, `.planning/` aside;
 `verify-passed.json`) is reported `PASS … (unchanged since …)` and not run again; `--fresh` runs everything, and
 `--full` never reuses.
 `gsdf verify --full` (no phase, no `--plans`) ignores `paths` and `milestone` and runs every step. It does
-not replay plan checks: each proved its plan at approve, and later phases may change what it looked at. Its agent steps are recorded with `gsdf verify-record <key>
-pass|fail "<note>" --full` in `FULL-VERIFY.json` and count only at the commit they were made at. A pass sets
+not replay plan checks: each proved its plan at approve, and later phases may change what it looked at. A pass sets
 `full_suite` in `state.json` (`gsdf state` shows it). `gsdf milestone close "<name>"` runs it first,
-refuses on a failure (exit 1) or a pending agent step (exit 3), and only then moves ROADMAP.md and
+refuses on a failure (exit 1), and only then moves ROADMAP.md and
 the phases into `milestones/<name>/`.
-Protected files changed without `gsdf protect accept` → FAIL.
 
-## 8. Root-cause gates (D6)
+## 8. Root causes (no gates since 3.0)
 
-- `gsdf red <id>-<pp>`: runs the plan's shell verifies BEFORE work; records exit codes in
-  `<id>-RED.json`; any verify that already passes is printed as "passes before the work — it
-  cannot prove this task". Approve lists plans without a red record.
-- `gsdf fix start <id> "<symptom>" --check "<cmd>" [--files a,b]`: the check must FAIL now
-  (else refuse: "this check does not reproduce the bug"). If ≥2 earlier fixes in the project
-  touched any of the same files → exit 3 "third fix in this area: stop for a root-cause review
-  with the user" unless `--reviewed "<what the review decided>"`.
-- `gsdf fix done <id> --cause "<root cause>" --family "<where else this class could live, and what was checked>"`:
-  the check must PASS now; logs a FIX entry in ITERATIONS with cause, family, check, files.
-- `config.protected` = paths whose content may not change silently (thresholds, reference
-  renders). `gsdf protect lock` hashes them; verify fails on drift until
-  `gsdf protect accept "<user's reason>"` (only after the user agrees).
+`gsdf rules` prints the rules; nothing in the CLI enforces them. In iterate mode a fix is logged with
+`gsdf iter log <id> "<symptom> → <fix> [files]" --cause "<the mechanism>"`, and at approve a read-only
+`gsdf-reviewer` agent reads the diff and the log with fresh eyes for patches that hide a cause. 2.x's
+`gsdf red`, `gsdf fix`, the third-fix stop and `gsdf protect` are gone: measured over 31 fix turns
+they took a median 9.4 minutes each against 0.3 for a plain turn, and the model found the causes
+without them.
 
 ## 9. Commits (D10) — owner: `commit_check`, run by the commit hook
 

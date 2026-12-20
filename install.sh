@@ -5,12 +5,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/Daftsins/gsdf/main/install.sh | bash
 set -euo pipefail
 # Piped (curl | bash) there is no script file, so there is no checkout to install from — even if
-# the current folder happens to be one. Only a real file beside bin/ and plugin-kit/ counts.
+# the current folder happens to be one. Only a real file beside bin/ and .claude/ counts.
 SELF="${BASH_SOURCE[0]:-}"
 if [ -n "$SELF" ] && [ -f "$SELF" ]; then SRC="$(cd "$(dirname "$SELF")" && pwd)"; else SRC=""; fi
 
 # From a download: fetch a checkout into ~/.gsdf and install from it globally. Re-running updates it.
-if [ -z "$SRC" ] || [ ! -f "$SRC/bin/gsdf" ] || [ ! -d "$SRC/plugin-kit/framework" ]; then
+if [ -z "$SRC" ] || [ ! -f "$SRC/bin/gsdf" ] || [ ! -d "$SRC/.claude/commands/gsdf" ]; then
   command -v git >/dev/null || { echo "GSDF needs git (macOS: xcode-select --install)"; exit 1; }
   command -v python3 >/dev/null || { echo "GSDF needs python3 (macOS: xcode-select --install)"; exit 1; }
   HOME_SRC="${GSDF_HOME:-$HOME/.gsdf}"
@@ -63,16 +63,29 @@ done
 cp "$SRC/bin/gsdf" "$DEST/bin/gsdf"
 chmod +x "$DEST/bin/gsdf"
 
-# --- plugin kit: the GSDF SDK (derived from the Sonore SDK). Dormant until `gsdf kit link` in a plugin
-# project, so other projects carry none of it. Downloaded validators survive a reinstall.
-mkdir -p "$DEST/gsdf/plugin-kit"
-rm -rf "$DEST/gsdf/plugin-kit/framework"
-# No build output in the installed kit: every sdk/build* folder (a suite build is gigabytes), sdk/tools,
-# node_modules and Finder litter stay behind. rsync is on macOS and Linux.
-mkdir -p "$DEST/gsdf/plugin-kit/framework"
-rsync -a --exclude '/sdk/build*' --exclude '/sdk/tools' --exclude '/sdk/tests/plugins' --exclude 'node_modules' --exclude '.DS_Store' \
-  "$SRC/plugin-kit/framework/" "$DEST/gsdf/plugin-kit/framework/"
-echo "  plugin kit: GSDF SDK $(sed -n 's/^#define GSDF_SDK_VERSION_STRING "\(.*\)"/\1/p' "$SRC/plugin-kit/framework/sdk/include/gsdf/version.h") (Apache-2.0, derived from the Sonore SDK)"
+# --- the GSDF SDK: its own repo (gsdf-sdk) since GSDF 3.0, cloned at the version this GSDF pins (SDK_REF).
+# Dormant until `gsdf kit link` in a plugin project. GSDF_SDK_REPO points at another clone source (a local
+# checkout while developing). The validators it downloads live in its tools/ folder and survive an update.
+SDK_REF="$(tr -d ' \n' < "$SRC/SDK_REF")"
+SDK_REPO="${GSDF_SDK_REPO:-https://github.com/Daftsins/gsdf-sdk.git}"
+SDK="$DEST/gsdf/sdk"
+mkdir -p "$DEST/gsdf"
+if [ -d "$SDK/.git" ]; then
+  git -C "$SDK" fetch --quiet --tags --force "$SDK_REPO" "refs/tags/$SDK_REF:refs/tags/$SDK_REF" 2>/dev/null || git -C "$SDK" fetch --quiet --tags "$SDK_REPO"
+  git -C "$SDK" -c advice.detachedHead=false checkout --quiet --force "$SDK_REF"
+else
+  rm -rf "$SDK"
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SDK_REF" "$SDK_REPO" "$SDK"
+fi
+OLD_KIT="$DEST/gsdf/plugin-kit"                 # a 2.x install's copy: keep its downloaded validators, drop the rest
+if [ -d "$OLD_KIT" ]; then
+  [ -d "$OLD_KIT/tools" ] && [ ! -d "$SDK/tools" ] && mv "$OLD_KIT/tools" "$SDK/tools"
+  rm -rf "$OLD_KIT"
+fi
+# Plugin projects linked under 2.x point at plugin-kit/framework/… (.mcp.json, the gsdf-sdk skill link).
+# The SDK checkout has the same layout, so a link keeps every one of them working with nothing to re-run.
+[ -e "$OLD_KIT" ] || ln -s sdk "$OLD_KIT"
+echo "  GSDF SDK $(sed -n 's/^#define GSDF_SDK_VERSION_STRING "\(.*\)"/\1/p' "$SDK/framework/sdk/include/gsdf/version.h") from $SDK_REPO ($SDK_REF)"
 if [ "${GSDF_SKIP_TOOLS:-0}" != 1 ]; then
   "$DEST/bin/gsdf" kit tools >/dev/null 2>&1 && echo "  plugin validators: pluginval, clap-validator" \
     || echo "  plugin validators: download failed — run 'gsdf kit tools' later"
@@ -163,7 +176,8 @@ if not oc or "gsd-statusline" in oc or "gsdf" in oc:
     print("  status line: GSDF's" + (" (replaced GSD's; previous kept in gsdf-statusline.previous.json)" if oc and "gsdf" not in oc else ""))
 else:
     print("  status line: left as is (yours). To use GSDF's, set statusLine.command to:\n      %s" % sl["command"])
-# GSDF's four hooks (secret guard, commit rules, context warning, session start + update check).
+# GSDF's hooks: secret guard on file reads and writes, commit rules, session start + update check.
+# 2.x also had a context warning after every tool call; it is removed here like any other GSDF hook.
 # Re-installing replaces GSDF's own entries and never touches anyone else's.
 H = cur.setdefault("hooks", {})
 def mine(h): return isinstance(h, dict) and "gsdf" in h.get("command", "") and (" hook " in h.get("command", "") or "update --bg" in h.get("command", ""))
@@ -174,20 +188,21 @@ for ev in list(H):
         hs = [h for h in g.get("hooks", []) if not mine(h)]
         if hs: groups.append({**g, "hooks": hs})
     H[ev] = groups
+    if not H[ev]: H.pop(ev)
 want = [("SessionStart", None, "session"), ("PreToolUse", "Read|Grep|Edit|Write|Bash", "secret"),
-        ("PreToolUse", "Bash", "commit"), ("PostToolUse", None, "context")]
+        ("PreToolUse", "Bash", "commit")]
 for ev, matcher, name in want:
     g = {"hooks": [{"type": "command", "command": '"%s" hook %s' % (cli, name), "timeout": 10}]}
     if matcher: g["matcher"] = matcher
     H.setdefault(ev, []).append(g)
-print("  hooks: secret guard, commit rules, context warning, session start")
+print("  hooks: secret guard, commit rules, session start")
 dst.write_text(json.dumps(cur, indent=2) + "\n")
 PY
 fi
 
 # --- an existing .planning/ from GSDF 1.x or GSD ---
 if [ "$GLOBAL" = 0 ] && [ -d "$TARGET/.planning" ]; then
-  echo; echo "Existing .planning/ found. Dry run of the 2.0 migration (nothing is changed):"
+  echo; echo "Existing .planning/ found. Dry run of the migration (nothing is changed):"
   (cd "$TARGET" && "$DEST/bin/gsdf" migrate) || true
   echo "Apply it with: gsdf migrate --apply"
 fi

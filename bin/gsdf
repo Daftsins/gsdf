@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""gsdf - the state tool for GSDF. Strict format; the contract is docs/CORE-MODEL.md.
+"""gsdf - the state tool for GSDF 3. Strict format; the contract is docs/CORE-MODEL.md.
 
 Three owners hold every rule that used to be guessed in several places:
   PhaseId    - what a phase id is, how it is spelled on disk
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "2.3.1"
+VERSION = "3.0.0"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -130,15 +130,13 @@ SETTINGS = [
     ("ui_first", "bool", True, "a project with a UI starts with a mockup phase"),
     ("ui_style", "str", "gsdf", "UI look when the project names none (gsdf = GSDF Style Guide)"),
     ("research", "auto|always|never", "auto", "when the planner researches before planning"),
-    ("executor_model", "sonnet|opus|inherit", "sonnet", "model for executor agents (a blocked plan is retried on opus)"),
-    ("review", "bool", True, "approve runs a root-cause review of the phase diff before the commit"),
+    ("executor_model", "opus|sonnet|inherit", "opus", "model for executor agents (opus: faster to a finished plan in measured runs)"),
+    ("review", "bool", True, "approve has a fresh-eyes reviewer check every fix removes its cause"),
     # 540 = 2 x 267 s (the slowest step, `sdk`: bash tests/test_sdk.sh from a moved-aside build dir, measured 2026-12-10 on a
     # Mac16,8; the others: plugins 121 s fresh build, test 65 s, validate 44 s, kit 33 s, leaks_changed <1 s) = 534 s, up to the next
     # minute. The 2x covers a Mac half as fast; the per-test TIMEOUTs of plan 02-02 catch a hang inside a step far sooner.
     ("verify_timeout", "int", 540, "seconds before one verify step is killed"),
     ("rebuild", "str", "", "rebuilds AND installs the product; runs before every 'try it'"),
-    ("tune_source", "str", "src/plugin.cpp", "plugin projects: the plugin.cpp holding the tuning table gsdf tune moves and bakes"),
-    ("tune_build", "str", "", "plugin projects: builds AND installs the tuning (dev) build; gsdf tune start runs it"),
 ]
 SET = {k: (t, d, h) for k, t, d, h in SETTINGS}
 def setting(pl, k):
@@ -331,8 +329,8 @@ def route(pl, ph=None):
         # Name the plan and both ways on: a wrong plan is re-planned; one the owner accepts as it is (an outside
         # blocker) is marked replaced, its summary kept (report #3514: only re-planning was offered).
         x = next(x for x in plans_of(p) if x.status in ("blocked", "partial"))
-        why = ('%s-%s is %s: /gsdf:plan %s re-plans it, or if the owner accepts it as it is: gsdf plans %s --supersede %s-%s --why "<the owner\'s reason>"'
-               % (p.id, x.id, x.status, p.id, p.id, p.id, x.id))
+        why = ("%s-%s is %s: finish it in this session (then set its summary's status to complete, with what you did), "
+               "or /gsdf:plan %s if the plan itself is wrong" % (p.id, x.id, x.status, p.id))
     return (VERB[st[p.id]], p, why)
 
 
@@ -529,70 +527,10 @@ def cmd_check(pl):
     if probs: sys.exit(1)
     print("ok — %d phase(s), structure is clean" % len(ents))
 
-def cmd_plans_supersede(pl, p, plan, reason):
-    """Mark a plan as replaced: one that never ran, or one whose run stopped (blocked or
-    partial) and is replaced by new plans. A blocked or partial run keeps its summary, with
-    `was:` naming its old status; a complete plan is history and is never replaced."""
-    if not reason.strip(): raise GsdfError("say why: gsdf plans %s --supersede %s --why \"<reason>\"" % (p.id, plan))
-    x = next((x for x in plans_of(p) if x.id == plan or "%s-%s" % (p.id, x.id) == plan), None)
-    if not x: raise GsdfError("phase %s has no plan %s" % (p.id, plan))
-    if not x.has_summary:
-        write(p.f("%s-SUMMARY.md" % x.id), "---\nphase: %s\nplan: %s\nstatus: superseded\nsuperseded: %s\n---\n# Superseded\n\n%s\n" % (p.id, x.id, now(), reason))
-    elif x.status in ("blocked", "partial"):
-        old = read(x.summary)
-        m = re.match(r"---\n(.*?)\n---\n", old, re.S)
-        if not m or not re.search(r"(?m)^status:", m.group(1)): raise GsdfError("%s has no status line in its frontmatter" % x.summary.name)
-        fm = re.sub(r"(?m)^status:.*$", "status: superseded\nwas: %s\nsuperseded: %s" % (x.status, now()), m.group(1), count=1)
-        write(x.summary, "---\n%s\n---\n%s\n## Superseded\n\n%s\n" % (fm, old[m.end():].rstrip("\n"), reason))
-    else: raise GsdfError("%s-%s already has a summary (status %s) — its history stays" % (p.id, x.id, x.status))
-    print("%s-%s superseded" % (p.id, x.id))
-
 def cmd_plans(pl, p):
     print(json.dumps([{"id": x.id, "file": str(x.path), "depends_on": [str(d) for d in x.depends],
                        "files": x.files, "drives": x.drives, "status": x.status,
                        "tasks": len(x.tasks), "errors": x.errors} for x in plans_of(p)], indent=2))
-
-def cmd_conflicts(pl, p):
-    pls = {x.id: x for x in plans_of(p)}
-    bad = 0
-    for w in waves(list(pls.values())):
-        for i, a in enumerate(w):
-            for b in w[i + 1:]:
-                for what, s in (("write", set(pls[a].files) & set(pls[b].files)), ("drive", set(pls[a].drives) & set(pls[b].drives))):
-                    if s:
-                        bad += 1; print("wave conflict: %s-%s and %s-%s both %s %s" % (p.id, a, p.id, b, what, ", ".join(sorted(s))))
-    if bad: sys.exit(1)
-    print("no same-wave conflicts in phase %s" % p.id)
-
-BUILD_CMD = re.compile(r"cmake\s+(--build|-B)|npm\s+(run\s+(build|dev)|install|ci)\b|xcodebuild|msbuild|\bmake\s+(-j|all|install)", re.I)
-KIT_SKILL = "gsdf-sdk"     # the kit's own skill: its rules and the SDK lookup every builder follows
-KIT_SKILL_RE = re.compile(r"\b%s\b" % re.escape(KIT_SKILL))
-SDK_CODE = re.compile(r"(\.(c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|inl|cmake)|(^|/)CMakeLists\.txt)$", re.I)
-FROM_SDK = "From the SDK"  # kit-linked plans: per thing built, the SDK piece used, or what was searched and found missing
-SDK_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(.+)$", re.M)
-SDK_USED = re.compile(r"`[^`]*gsdf[^`]*`", re.I)             # an SDK name: gsdf:: namespace, <gsdf/…> header, gsdf_* cmake helper
-SDK_NONE = re.compile(r"searched:\s*\S.*\bnothing\b", re.I)   # the queries, then the verdict
-
-def from_sdk_errors(body):
-    """Why a kit-linked plan's `## From the SDK` doesn't show the SDK was asked, or []."""
-    sec = section(body, re.escape(FROM_SDK))
-    items = SDK_ITEM.findall(sec)
-    if not items and re.search(r"^##\s+%s\s*$" % re.escape(FROM_SDK), body, re.M):
-        return ["'## %s' has no list items — write one `- <what it builds>: <SDK piece>` line per thing built" % FROM_SDK]
-    if not items:
-        return ["no '## %s' — list each thing this plan builds with the SDK piece it uses (`<gsdf/…>` header, class or "
-                "function, looked up with the `gsdf-sdk` MCP tools) or `searched: <queries> — nothing` when it is ours to build" % FROM_SDK]
-    return ["'## %s' item %r names no SDK piece in backticks (a gsdf:: name, <gsdf/…> header or gsdf_* helper) and no `searched: <queries> — nothing`" % (FROM_SDK, i.strip())
-            for i in items if not (SDK_USED.search(i) or SDK_NONE.search(i))]
-
-# A check that matches wc's count as text: piped straight into an exact grep, or a quoted $(… wc …) compared with =.
-# BSD wc (macOS) right-aligns the count in a padded field (`      3`), so such a check never passes there (2026-12 report).
-WC_EXACT = re.compile(r"\bwc\s+-[lcwm]+[^|;&\n]*\|\s*grep\s+(?:-\w*x|(?:-\w+\s+)+-x)|\"\$\([^)]*\bwc\s+-[lcwm][^)]*\)\"\s*==?\s")
-
-def wc_exact_refuse(cmd):
-    if cmd and WC_EXACT.search(cmd):
-        raise GsdfError("this check matches `wc` output exactly, but macOS's wc pads the count with spaces, so it can never "
-                        "pass there: compare as a number ([ $(… | wc -l) -eq N ]) or trim it (| tr -d ' ')")
 
 LEGACY_ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'"), ("&amp;", "&"))   # &amp; last
 def legacy_verify_clean(text):
@@ -614,34 +552,20 @@ def legacy_verify_clean(text):
     return re.sub(r"<verify(\s[^>]*)?>(.*?)</verify>", rep, text, flags=re.S)
 
 def cmd_lint(pl, p):
-    """The gates a plan must pass before an executor sees it. Executed plans are history."""
+    """What would stop a plan from being read or ordered: parse errors, unknown or circular depends_on,
+    no tasks, a check that is not valid shell, two plans of one wave writing the same file. Everything
+    else about a plan is the planner's judgement, not a gate."""
     allph = {x.id: x for x in phases(pl)}
     pls = plans_of(p)
     if not pls: print("phase %s: no PLAN.md files — nothing to execute" % p.id); sys.exit(1)
     ids = {x.id for x in pls}
     bad = []
-    # A plan check proves its own task; a config verify step's whole command inside it reruns the suite that `gsdf
-    # verify` runs once after the last wave (2026-12-11: plans that ran tests/test_sdk.sh each repeated 4.5 minutes).
-    steps = {k: (st if isinstance(st, str) else st.get("run")) for k, st in (config(pl).get("verify") or {}).items()
-             if isinstance(st, str) or (isinstance(st, dict) and st.get("run"))}
-    def reruns_step(cmd):
-        parts = [x.strip() for x in re.split(r"&&|\|\||;|\n", cmd)]
-        return next((k for k, sc in steps.items() if sc.strip() in parts or sc.strip() == cmd.strip()), None)
-    try: waves(pls)
-    except GsdfError as e: bad.append("%s: %s" % (p.id, e))
-    budget = 120000
-    kit = bool(config(pl).get("kit"))
+    try: ws = waves(pls)
+    except GsdfError as e: bad.append("%s: %s" % (p.id, e)); ws = []
     todo = [x for x in pls if not x.has_summary]
     for x in todo:
         n = "%s-%s" % (p.id, x.id)
         bad += ["%s: %s" % (n, e) for e in x.errors]
-        est = x.fm.get("estimated_tokens")
-        if not est and isinstance(x.fm.get("estimate"), dict): est = x.fm["estimate"].get("tokens")
-        est = int(re.sub(r"\D", "", str(est or "")) or 0)
-        if not est: bad.append("%s: no estimated_tokens" % n)
-        elif est >= budget: bad.append("%s: estimated_tokens %d is over the %d executor budget — split the plan" % (n, est, budget))
-        if "requirements" not in x.fm: bad.append("%s: no requirements key (use `requirements: []` when the phase adds none)" % n)
-        if not x.has_depends: bad.append("%s: no depends_on key (use `depends_on: []` for none)" % n)
         for d in x.depends:
             if d.phase == p.id:
                 if d.plan not in ids: bad.append("%s: depends_on %s — no such plan in this phase" % (n, d))
@@ -650,35 +574,21 @@ def cmd_lint(pl, p):
                 q = allph.get(d.phase)
                 tgt = next((y for y in plans_of(q) if y.id == d.plan), None) if q else None
                 if not tgt: bad.append("%s: depends_on %s — no such plan" % (n, d))
-                elif tgt.status != "complete": bad.append("%s: depends_on %s, which has not been executed" % (n, d))
         if not x.tasks: bad.append("%s: no <task> elements" % n)
-        if not any(k.verifies for k in x.tasks): bad.append("%s: no <verify> in any task" % n)
         for k in x.tasks:
-            if not k.done: bad.append("%s: task %r has no <done>" % (n, k.name))
-            if k.verifies and not k.fails_when: bad.append("%s: task %r has a <verify> but no <fails_when> — a check with no failure mode proves nothing" % (n, k.name))
             for kind, cmd in k.verifies:
                 if kind != "shell" or not cmd: continue
                 rc, rout, _, _ = run_limited(["bash", "-n", "-c", cmd], TOOL_QUERY_TIMEOUT)
                 if rc: bad.append("%s: task %r verify is not valid shell: %s" % (n, k.name, (rout.strip().splitlines() or ["?"])[-1]))
-                k_step = reruns_step(cmd)
-                if k_step: bad.append("%s: task %r verify reruns the verify step %r (the whole %s): prove the task with only its own "
-                                      "test (one binary, ctest -R, one file); gsdf verify runs %r once after the last wave" % (n, k.name, k_step, k_step, k_step))
-                if WC_EXACT.search(cmd): bad.append("%s: task %r verify matches `wc` output exactly, but macOS's wc pads the count with "
-                                                    "spaces, so it can never pass there: compare as a number ([ $(… | wc -l) -eq N ]) "
-                                                    "or trim it (| tr -d ' ')" % (n, k.name))
-        if kit and not KIT_SKILL_RE.search(x.body) and any(SDK_CODE.search(f) for f in x.files):
-            bad.append("%s: writes SDK code (%s) but never points its builder at the kit's `%s` skill — add to its tasks: "
-                       "follow the `%s` skill (.claude/skills/%s/SKILL.md) and look up every SDK name with its MCP tools or llms-full.txt"
-                       % (n, next(f for f in x.files if SDK_CODE.search(f)), KIT_SKILL, KIT_SKILL, KIT_SKILL))
-        if kit: bad += ["%s: %s" % (n, e) for e in from_sdk_errors(x.body)]
-        ti = section(x.body, "Try it")
-        if not ti: bad.append("%s: no '## Try it' — the user cannot see the result" % n)
-        elif BUILD_CMD.search(ti): bad.append("%s: '## Try it' tells the user to build — `gsdf rebuild` does that" % n)
+    byid = {x.id: x for x in pls}
+    for w in ws:
+        for i, a in enumerate(w):
+            for b in w[i + 1:]:
+                for what, both in (("write", set(byid[a].files) & set(byid[b].files)), ("drive", set(byid[a].drives) & set(byid[b].drives))):
+                    if both: bad.append("%s-%s and %s-%s run in one wave and both %s %s — merge them or make one depend on the other" % (p.id, a, p.id, b, what, ", ".join(sorted(both))))
     for b in bad: print(b)
-    done = len(pls) - len(todo)
-    if done: print("(%d executed plan(s) not gated)" % done)
     if bad: sys.exit(1)
-    print("phase %s: %d plan(s) pass all gates" % (p.id, len(todo)) if todo else "phase %s: every plan already executed" % p.id)
+    print("phase %s: %d plan(s) ok, waves %s" % (p.id, len(todo), json.dumps(ws)) if todo else "phase %s: every plan already executed" % p.id)
 
 def cmd_tryit(pl, p):
     pls = [x for x in plans_of(p) if x.has_summary and x.status != "superseded"]
@@ -805,31 +715,6 @@ def cmd_phase_advance(pl, p):
     set_active(pl, nxt, "idle")
     print("phase %s approved. next: %s" % (p.id, "%s %s" % (nxt.id, nxt.name) if nxt else "milestone-done"))
 
-def cmd_phase_retire(pl, arg, reason):
-    """Move a phase's dir out of the way: its phase left the roadmap, or its id now means new
-    work. The old dir is kept under phases/.retired/ with the reason; an approved phase is
-    history and is never retired."""
-    q = try_pid(arg)
-    if not q: raise GsdfError("%r is not a phase id" % arg)
-    if not reason.strip(): raise GsdfError("say why: gsdf phase retire %s \"<reason>\"" % q)
-    dirs, _ = phase_dirs(pl)
-    d = dirs.get(q)
-    p = next((x for x in phases(pl) if x.id == q), None)
-    if not d and not p: raise GsdfError("phase %s has no directory and no ROADMAP heading — nothing to retire" % q)
-    if p and phase_state(pl, p) == "complete": raise GsdfError("phase %s is approved — its history stays" % q)
-    # A phase never planned has no dir, but its retirement and reason are recorded the same way,
-    # so they never live only in roadmap prose. Its heading is then removed from ROADMAP.md.
-    name = d.name if d else "%s-%s" % (q, p.slug)
-    dest = pl / "phases" / ".retired" / ("%s-%s" % (name, datetime.now().strftime("%Y%m%d-%H%M%S")))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if d: os.rename(d, dest)
-    else: dest.mkdir()
-    write(dest / "RETIRED.md", "---\nphase: %s\nretired: %s\n---\n# Retired\n\n%s\n" % (q, now(), reason))
-    ms = mstate(pl)
-    if ms.get("active") == q.canon: set_active(pl, None, "idle")
-    print("phase %s %sretired → phases/.retired/%s%s" % (q, "dir " if d else "", dest.name,
-          "" if d else "\nnow remove its `## Phase %s:` heading from ROADMAP.md" % q))
-
 def cmd_phase_skip(pl, p, reason):
     make_dir(pl, p)
     write(p.f("SKIPPED.md"), "---\nphase: %s\nskipped: %s\n---\n# Skipped\n\n%s\n" % (p.id, now(), reason))
@@ -888,11 +773,11 @@ TOOL_QUERY_TIMEOUT = 10  # bash -n, `<tool> --version`, xattr, xcode-select, kil
 NET_QUERY_TIMEOUT = 10   # git ls-remote --tags: slowest 0.59 s, 5x -> 10 s
 CLONE_TIMEOUT = 80       # depth-1 clone: slowest 14.08 s, 5x -> 80 s
 UPDATE_PROBE_TIMEOUT = NET_QUERY_TIMEOUT * 2   # the detached `update --probe` makes at most two network queries: remote_tags, remote_version
-INSTALL_TIMEOUT = 50     # install.sh into a scratch project folder: slowest of 5 was 9.43 s; 5x = 47 s -> 50 s
+INSTALL_TIMEOUT = 120    # install.sh: slowest of 5 was 9.43 s before 3.0; 3.0 adds a depth-1 clone of gsdf-sdk, slowest of 3 14.4 s (2026-12-20); 5x (9.43 + 14.4) = 119 s -> 120 s
 GENERATOR_TIMEOUT = 10   # `cmake -P gsdf_new_plugin.cmake`: slowest of 10 was 0.007 s; 5x = 0.04 s
 REBUILD_TIMEOUT = 360    # this project's rebuild command from scratch into a scratch build dir took 64 s on 2026-12-10; 5x = 320 s -> 360 s
 # Per-validator limits (plan 02-02's rule: measured seconds x 6, rounded up to the next 10 s, at least 10 s; the 6 and
-# its derivation are `rule` in plugin-kit/framework/sdk/tests/plugins/test_durations.json). Measured on 2026-12-10 on
+# its derivation are `rule` in gsdf-sdk framework/sdk/tests/plugins/test_durations.json). Measured on 2026-12-10 on
 # a Mac16,8 with `gsdf kit validate` on GSDF Test and GSDF Test Instrument, 4 runs, one process at a time.
 CLAP_VALIDATOR_TIMEOUT = 10   # clap-validator validate <bundle>: slowest of 5 runs 0.10 s; 6x = 0.6 s -> the 10 s floor
 CLAP_PROBE_TIMEOUT = 10       # `gsdf kit clap-probe <bundle>`: slowest of 5 runs 0.07 s; 6x = 0.4 s -> the 10 s floor
@@ -989,14 +874,6 @@ def fail_excerpt(out, n=30):
     tl = lines[-n:]
     return "\n".join(["    " + l[:200] for l in errs + ["…"] + tl if l])
 
-def protect_drift(pl):
-    want = json.loads(read(pl / "protected.lock") or "{}")
-    root = pl.parent; out = []
-    for rel in as_list(config(pl).get("protected")):
-        h = hashlib.sha256((root / rel).read_bytes()).hexdigest() if (root / rel).is_file() else "missing"
-        if want.get(rel) != h: out.append(rel)
-    return out
-
 SETUP_WORD = re.compile(r"^(cd|pushd|popd|export|source|set|unset|ulimit|umask|alias)\b|^\.\s|^[A-Za-z_]\w*=")
 def and_chain(cmd):
     """A command's top-level `&&` parts, or [cmd] when it is anything else (`||`, `;`, a pipe,
@@ -1068,19 +945,16 @@ class VerifyRun:
             c = json.loads(read(self.pl / PASSED_CACHE) or "{}"); c[cmd.strip()] = {"fp": self.fp, "at": now()}
             write(self.pl / PASSED_CACHE, json.dumps(c, indent=1) + "\n")
 
-def verify_steps(pl, v, rec, changed, full, run, hint):
-    """Run (or skip, or list) every step of `v`. `full` ignores paths and the milestone flag; `rec` holds the
-    agent steps' records; `hint` is the flag text of the `gsdf verify-record` line for a pending agent step."""
+def verify_steps(pl, v, changed, full, run):
+    """Run (or skip, or list) every step of `v`. `full` ignores paths and the milestone flag. Agent steps are
+    listed for Claude to perform; nothing records them, the report says what was seen."""
     root = pl.parent; to = setting(pl, "verify_timeout")
     for k, s in v.items():
         if isinstance(s, dict) and "skip" in s: print("SKIP %s: %s" % (k, s["skip"])); continue
         sk = None if full else step_skip(s, changed)
         if sk: run.skipped[sk[0]] += 1; print("SKIP %s: %s" % (k, sk[1])); continue
         if isinstance(s, dict) and "agent" in s:
-            r = rec.get(k)
-            if r: print("%s %s (agent, %s): %s" % ("PASS" if r["result"] == "pass" else "FAIL", k, r["at"], r.get("note", "")))
-            else: run.pending += 1; run.waiting.append(k); print("AGENT %s: %s\n    do it, then: gsdf verify-record %s pass|fail \"<what you saw>\" %s" % (k, s["agent"], k, hint))
-            if r and r["result"] != "pass": run.fails += 1; run.failed.append(k)
+            run.waiting.append(k); print("AGENT %s: %s — check it yourself (editor, MCP, screenshot) or ask the user; say what you saw in the report" % (k, s["agent"]))
             continue
         cmd = s if isinstance(s, str) else (s.get("run") if isinstance(s, dict) else None)
         if not isinstance(cmd, str) or not cmd.strip():
@@ -1114,26 +988,23 @@ def verify_plan_checks(pl, p, run, qualify=False):
                 else: run.fails += 1; run.failed.append("plan " + pid); print("FAIL plan %s (exit %d): %s\n%s" % (pid, code, cmd[:80], fail_excerpt(out, 15)))
 
 def verify_finish(pl, run, label):
-    """The summary line and the protected-file check; the exit code (1 fail, 3 agent steps pending, 0 pass)."""
+    """The summary line; the exit code (1 any fail, 0 pass)."""
     print("verify %s: ran %d (%d passed, %d failed), skipped %d (%d by paths, %d milestone-only)" % (
         label, run.ran, run.ok, run.ran - run.ok, run.skipped["paths"] + run.skipped["milestone"], run.skipped["paths"], run.skipped["milestone"]))
-    drift = protect_drift(pl) if config(pl).get("protected") else []
-    for d in drift: run.fails += 1; run.failed.append("protected " + d); print("FAIL protected file changed: %s — only the user may accept this (gsdf protect accept \"<their reason>\")" % d)
     if run.fails: return 1
-    if run.pending: print("verify: shell steps pass, %d agent step(s) still to record" % run.pending); return 3
+    if run.waiting: print("verify: shell steps pass; %d agent step(s) for you: %s" % (len(run.waiting), ", ".join(run.waiting)))
     return 0
 
 def cmd_verify(pl, p, plans=False, fresh=False):
     cfg = config(pl); root = pl.parent
     v = cfg.get("verify") or {}
-    rec = json.loads(read(p.f("VERIFY.json")) or "{}") if p.dir else {}
     if not v and not plans:
         print("NONE CONFIGURED — config.json has no `verify` steps. Nothing can be proven about phase %s." % p.id); return 2
     run = VerifyRun(pl, reuse=not fresh); changed = None
     if any(isinstance(s, dict) and s.get("paths") for s in v.values()):
         changed, why = changed_files(root)
         if changed is None: print("every step runs: %s" % why)
-    verify_steps(pl, v, rec, changed, False, run, "--phase %s" % p.id)
+    verify_steps(pl, v, changed, False, run)
     if plans: verify_plan_checks(pl, p, run)
     code = verify_finish(pl, run, p.id)
     if code == 0: print("verify %s: all steps pass" % p.id)
@@ -1143,11 +1014,6 @@ def head_commit(root):
     code, out, _, _ = run_limited(["git", "rev-parse", "--verify", "--quiet", "HEAD"], GIT_TIMEOUT, cwd=root, merge=False)
     return out.strip() if code == 0 and out.strip() else "none"
 
-def full_records(pl):
-    """The agent records of `gsdf verify --full` that were made at the commit HEAD is now."""
-    head = head_commit(pl.parent)
-    return {k: r for k, r in json.loads(read(pl / "FULL-VERIFY.json") or "{}").items() if isinstance(r, dict) and r.get("commit") == head}
-
 def cmd_verify_full(pl):
     """Every verify step, paths and the milestone flag ignored: what must hold at any time. Plan checks are not
     replayed: each proves its plan's work at the time it was approved, and later phases may change exactly what it
@@ -1156,24 +1022,13 @@ def cmd_verify_full(pl):
     Returns (exit code, failed names, agent steps still to record); a pass is written to state.json."""
     v = config(pl).get("verify") or {}
     run = VerifyRun()
-    verify_steps(pl, v, full_records(pl), None, True, run, "--full")
+    verify_steps(pl, v, None, True, run)
     code = verify_finish(pl, run, "--full")
     if code == 0:
         print("verify --full: all steps pass")
         with locked(pl):
             ms = mstate(pl); ms["full_suite"] = {"passed": now(), "commit": head_commit(pl.parent)}; save_mstate(pl, ms)
     return code, run.failed, run.waiting
-
-def cmd_verify_record(pl, p, key, result, note, full=False):
-    if (config(pl).get("verify") or {}).get(key) is None: raise GsdfError("no verify step %r in config.json" % key)
-    if full:
-        f = pl / "FULL-VERIFY.json"; rec = json.loads(read(f) or "{}")
-        rec[key] = {"result": result, "note": note, "at": now(), "commit": head_commit(pl.parent)}
-    else:
-        make_dir(pl, p)
-        f = p.f("VERIFY.json"); rec = json.loads(read(f) or "{}")
-        rec[key] = {"result": result, "note": note, "at": now()}
-    write(f, json.dumps(rec, indent=2) + "\n"); print("recorded %s: %s" % (key, result))
 
 def cmd_milestone_close(pl, name):
     """Close the milestone: refuse while a phase is open; run the full suite; only a pass archives the roadmap and phases."""
@@ -1184,9 +1039,7 @@ def cmd_milestone_close(pl, name):
     if dest.exists(): raise GsdfError("not closed: .planning/milestones/%s already exists — pick another name" % slug_)
     code, failed, waiting = cmd_verify_full(pl)
     if code == 1: print("not closed: the full suite failed (%s)" % ", ".join(failed)); return 1
-    if code == 3:
-        print("not closed: record %s first: gsdf verify-record %s pass|fail \"<what you saw>\" --full" % (waiting[0], waiting[0])); return 3
-    srcs = [pl / "ROADMAP.md"] + sorted((pl / "phases").iterdir()) + ([pl / "FULL-VERIFY.json"] if (pl / "FULL-VERIFY.json").exists() else [])
+    srcs = [pl / "ROADMAP.md"] + sorted((pl / "phases").iterdir())
     with locked(pl):
         dest.mkdir(parents=True)
         for s in srcs:
@@ -1203,190 +1056,6 @@ def cmd_milestone_close(pl, name):
 # =====================================================================================
 # Root-cause gates
 # =====================================================================================
-def resolve_plan(pl, ref):
-    m = re.match(r"^(\d+(?:\.\d+)*)-(\d+)$", ref.strip())
-    if not m: raise GsdfError("plan reference is <phase>-<plan>, e.g. 03-02")
-    p = find(pl, m.group(1)); pid_ = "%02d" % int(m.group(2))
-    x = next((y for y in plans_of(p) if y.id == pid_), None)
-    if not x: raise GsdfError("no plan %s-%s" % (p.id, pid_))
-    return p, x
-
-def cmd_red(pl, ref):
-    """Before any work on a plan: run its shell checks and record that they FAIL. A check that
-    already passes cannot prove the task -- it is the plan's bug, not a green light."""
-    p, x = resolve_plan(pl, ref)
-    rec, weak = [], 0
-    for k in x.tasks:
-        for kind, cmd in k.verifies:
-            if kind != "shell": continue
-            code, out, _, stopped = run_quiet(cmd, pl.parent, pl / "logs" / ("red-%s-%s.log" % (p.id, x.id)), setting(pl, "verify_timeout"))
-            rec.append({"task": k.name, "cmd": cmd, "exit": code})
-            if code == 0: weak += 1; print("PASSES BEFORE THE WORK: %r — %s\n    this check cannot prove the task; make it test the new behaviour" % (k.name, cmd[:100]))
-            elif stopped: print("red %r: stopped at its %d s limit (verify_timeout) — it does not fail on its own, it hangs; command: %s" % (k.name, setting(pl, "verify_timeout"), cmd[:80]))
-            else: print("red %r (exit %d) — good, it fails before the work" % (k.name, code))
-    with locked(pl):
-        f = p.f("RED.json"); allr = json.loads(read(f) or "{}"); allr[x.id] = {"at": now(), "checks": rec}
-        write(f, json.dumps(allr, indent=2) + "\n")
-    if weak: sys.exit(1)
-
-def quick_log(pl, name): return pl / "quick" / name / "ITERATIONS.md"
-TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.test\.[^/]+$")
-def fix_area(files):
-    """The code a fix touched, for the third-fix stop: test files are not the area (every fix touches them), and
-    `file:function` narrows a large file (report #42b9: one 2700-line CLI made every fix the same area)."""
-    return {f for f in files if not TEST_PATH.search(f.split(":", 1)[0])}
-
-def fix_areas_overlap(a, b):
-    """Two fixes share an area when a file:function matches exactly, or a bare file covers the other's file:function."""
-    a, b = fix_area(a), fix_area(b)
-    for x in a:
-        for y in b:
-            if x == y or (":" not in x and y.split(":", 1)[0] == x) or (":" not in y and x.split(":", 1)[0] == y): return True
-    return False
-
-def quick_floor(pl):
-    """The last quick task that belongs to an already closed milestone: `gsdf milestone close` records it. For a project
-    closed before it did, the newest archived milestone folder's creation time stands in (quick folders made before it)."""
-    ms = mstate(pl)
-    if isinstance(ms.get("quick_floor"), int): return ms["quick_floor"]
-    arch = [d for d in (pl / "milestones").iterdir() if d.is_dir()] if (pl / "milestones").is_dir() else []
-    if not arch: return 0
-    born = lambda d: getattr(d.stat(), "st_birthtime", d.stat().st_ctime)
-    closed = max(born(d) for d in arch)
-    olds = [int(m.group(1)) for d in (pl / "quick").glob("*") if d.is_dir() and (m := re.match(r"^(\d+)-", d.name)) and born(d) < closed] if (pl / "quick").is_dir() else []
-    return max(olds or [0])
-
-def fix_entries(pl):
-    """The fixes of the current milestone (owner, 2026-12-11): its phases' logs and the quick tasks after the last close."""
-    out = []
-    srcs = [(p.id, iter_lines(p)) for p in phases(pl)]
-    floor = quick_floor(pl)
-    for d in sorted((pl / "quick").glob("*/ITERATIONS.md")) if (pl / "quick").is_dir() else []:
-        n = re.match(r"^(\d+)-", d.parent.name)
-        if n and int(n.group(1)) <= floor: continue
-        srcs.append(("quick " + d.parent.name, [l for l in read(d).splitlines() if l.startswith("- ")]))
-    for pid, lines in srcs:
-        for l in lines:
-            m = re.search(r"FIX: .*\[([^\]]*)\]\s*$", l)
-            if m: out.append((pid, l, {f.strip() for f in m.group(1).split(",") if f.strip()}))
-    return out
-
-def fix_home(pl, arg):
-    """Where a fix is logged: the phase named, the open phase, or (with none open, e.g. a
-    finished milestone) the quick task in progress. (phase-or-None, quick-name-or-None)."""
-    if arg:
-        p = find(pl, arg)
-        if not p.dir: raise GsdfError("phase %s has no folder yet (not planned): a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % p.id)
-        return p, None
-    # A quick task is in progress from `gsdf quick` until its SUMMARY.md is written (quick.md step 3). It is where
-    # the work is happening, so it wins over the open phase; preferring the phase tied a quick-task fix to an
-    # unplanned phase with no folder, and `fix done` crashed writing its log (2026-12-10).
-    q = mstate(pl).get("quick")
-    if q and (pl / "quick" / q).is_dir() and not (pl / "quick" / q / "SUMMARY.md").exists(): return None, q
-    v, p, _ = route(pl)
-    if p and p.dir: return p, None
-    raise GsdfError("no open phase with a folder (%s) — a fix outside a phase belongs to a quick task: `gsdf quick <words>` first" % v)
-
-def cmd_fix_start(pl, arg, symptom, check, files, reviewed):
-    p, quick = fix_home(pl, arg)
-    ms = mstate(pl)
-    if ms.get("fix"): raise GsdfError("a fix is already open (%s) — finish it with `gsdf fix done`, re-point a wrong check with `gsdf fix check`, or `gsdf fix abandon \"<why>\"`" % ms["fix"]["symptom"])
-    files = {f.strip() for f in (files or "").split(",") if f.strip()}
-    if not files: raise GsdfError("--files is required: the area this fix will touch (it is how repeat fixes are caught)")
-    prior = [e for e in fix_entries(pl) if fix_areas_overlap(e[2], files)]
-    if len(prior) >= 2 and not reviewed:
-        print("STOP — this is fix #%d in the same area:" % (len(prior) + 1))
-        for _, l, _ in prior[-4:]: print("  " + l[:220])
-        print("A third fix in one place means the design is wrong, not the last patch. Do a root-cause\n"
-              "review WITH THE USER: what do these fixes have in common, what single change removes the\n"
-              "whole class? Then rerun with --reviewed \"<what the review decided>\".")
-        sys.exit(3)
-    wc_exact_refuse(check)
-    if check.startswith("agent:"):
-        print("check is an agent/ear check: confirm out loud that you reproduced it before changing anything")
-    else:
-        code, out, _, stopped = run_quiet(check, pl.parent, pl / "logs" / "fix-start.log", setting(pl, "verify_timeout"))
-        if code == 0:
-            raise GsdfError("the check PASSES now, so it does not reproduce the bug. Write a check that fails "
-                            "because of the bug, then start the fix.")
-        print("reproduced (%s)" % ("check stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "check exits %d" % code))
-    ms = mstate(pl)
-    if ms.get("fix"): raise GsdfError("a fix was opened meanwhile (%s)" % ms["fix"]["symptom"])
-    ms["fix"] = {"phase": p.id.canon if p else "", "quick": quick or "", "symptom": symptom, "check": check, "files": sorted(files), "reviewed": reviewed or "", "at": now()}
-    with locked(pl): save_mstate(pl, ms)
-    print("fix open. Find the ROOT cause before editing: why did this happen, and where else could the same cause live?")
-
-def cmd_fix_done(pl, cause, family, more_files):
-    ms = mstate(pl); fx = ms.get("fix") or die("no open fix — `gsdf fix start` first")
-    if len(cause.split()) < 4: raise GsdfError("--cause must say WHY it happened (the mechanism), not just what changed")
-    if len(family.split()) < 4: raise GsdfError("--family must name where else this cause could live and what you checked there")
-    if not fx["check"].startswith("agent:"):
-        code, out, _, stopped = run_quiet(fx["check"], pl.parent, pl / "logs" / "fix-done.log", setting(pl, "verify_timeout"))
-        if code: raise GsdfError("the check still fails (%s) — the fix is not done:\n%s" % ("stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "exit %d" % code, fail_excerpt(out, 12)))
-    files = sorted(set(fx["files"]) | {f.strip() for f in (more_files or "").split(",") if f.strip()})
-    line = "FIX: %s | cause: %s | family: %s | check: %s%s%s [%s]" % (
-        fx["symptom"], cause, family, fx["check"], fix_repoints(fx), (" | reviewed: " + fx["reviewed"]) if fx["reviewed"] else "", ", ".join(files))
-    print("fix logged in %s" % fix_close(pl, fx, line))
-
-def fix_repoints(fx):
-    return "".join(" | re-pointed from `%s`: %s" % (r["check"], r["why"]) for r in fx.get("repointed") or [])
-
-def fix_close(pl, fx, line):
-    """Write the fix's closing line where it lives (its quick task or phase) and clear the open fix; returns where."""
-    if not fx.get("quick") and not (find(pl, fx["phase"]).dir if fx.get("phase") else None):
-        # Recorded against a phase that has no folder (fix_home before 2026-12-10 allowed it): log it where the work
-        # is now, by fix_home's own rules, rather than crash with the fix stuck open.
-        p_now, q_now = fix_home(pl, None)
-        fx = dict(fx, phase=p_now.id.canon if p_now else "", quick=q_now or "")
-    with locked(pl):
-        if fx.get("quick"):
-            f = quick_log(pl, fx["quick"])
-            write(f, (read(f) or "# Iterations — quick %s\n\n" % fx["quick"]).rstrip("\n") + "\n- %s — %s\n" % (datetime.now().strftime("%H:%M"), line))
-            where = "quick/%s/ITERATIONS.md" % fx["quick"]
-        else:
-            p = find(pl, fx["phase"]); iter_log(p, line); where = "%s-ITERATIONS.md" % p.id
-        ms = mstate(pl); ms.pop("fix", None); save_mstate(pl, ms)
-    return where
-
-def cmd_fix_check(pl, check, why):
-    """Re-point an open fix whose check was itself wrong (reports of 2026-12: a renamed account, a BSD `wc` pad): the
-    new check must fail now, as at fix start, and the old one is kept in the log with why it was replaced."""
-    ms = mstate(pl); fx = ms.get("fix") or die("no open fix — `gsdf fix start` first")
-    if len(why.split()) < 4: raise GsdfError("--why must say what was wrong with the old check")
-    wc_exact_refuse(check)
-    if not check.startswith("agent:"):
-        code, out, _, stopped = run_quiet(check, pl.parent, pl / "logs" / "fix-check.log", setting(pl, "verify_timeout"))
-        if code == 0: raise GsdfError("the new check PASSES now, so it does not reproduce the bug. Write one that fails because of it.")
-        print("reproduced (%s)" % ("check stopped at its %d s limit (verify_timeout)" % setting(pl, "verify_timeout") if stopped else "check exits %d" % code))
-    with locked(pl):
-        ms = mstate(pl); fx = ms["fix"]
-        fx["repointed"] = (fx.get("repointed") or []) + [{"check": fx["check"], "why": why}]; fx["check"] = check
-        save_mstate(pl, ms)
-    print("fix check re-pointed; the fix is still open")
-
-def cmd_fix_abandon(pl, why):
-    """End an open fix without a fix (the symptom was not a defect, or the work moved): logged, and not counted as a fix."""
-    ms = mstate(pl); fx = ms.get("fix") or die("no open fix — nothing to abandon")
-    if len(why.split()) < 4: raise GsdfError("say why the fix is abandoned (at least four words)")
-    line = "ABANDONED FIX: %s | why: %s | check: %s%s" % (fx["symptom"], why, fx["check"], fix_repoints(fx))
-    print("fix abandoned; logged in %s" % fix_close(pl, fx, line))
-
-def cmd_protect(pl, a):
-    files = as_list(config(pl).get("protected"))
-    if not files: raise GsdfError("no protected files — gsdf cfg protected add <file>… (e.g. tests/thresholds.json)")
-    root = pl.parent
-    def hashes(): return {r: hashlib.sha256((root / r).read_bytes()).hexdigest() if (root / r).is_file() else "missing" for r in files}
-    if a.action == "status":
-        d = protect_drift(pl); print("\n".join("changed: " + x for x in d) or "protected files unchanged")
-        if d: sys.exit(1)
-        return
-    if a.action == "accept" and not (a.reason and len(a.reason.split()) >= 3):
-        raise GsdfError('accept needs the USER\'s reason: gsdf protect accept "<why the user agreed>"')
-    write(pl / "protected.lock", json.dumps(hashes(), indent=2) + "\n")
-    if a.action == "accept": state_append(pl, "Decisions", "- %s — protected files changed with the user's OK: %s" % (date.today().isoformat(), a.reason))
-    print("locked %d protected file(s)" % len(files))
-
-
 # =====================================================================================
 # STATE.md (human notes), rebuild, cfg, quick
 # =====================================================================================
@@ -1424,14 +1093,6 @@ def cmd_defer_done(pl, words, how):
     state_append(pl, "Settled", "- %s — %s — %s" % (date.today().isoformat(), text, how))   # history, not a decision: briefings skip it
     print("settled: %s" % text)
 
-def cmd_note_retire(pl, words, why):
-    """Retire the one decision whose text holds `words` (it was replaced): it moves to ## Retired decisions, kept for
-    history, and briefings (gsdf context reads ## Decisions) no longer carry it (owner, 2026-12-11)."""
-    if len(why.split()) < 3: raise GsdfError('say what replaced it: gsdf note --retire <words> --why "<what replaced it>"')
-    text = state_take(pl, "Decisions", words, "decision")
-    state_append(pl, "Retired decisions", "- %s — retired: %s" % (re.sub(r"^DECISION:\s*", "", text), why))
-    print("retired: %s" % text)
-
 def free_text(cmd, words):
     """note/defer/bug take free text, so `gsdf note list` once recorded a decision 'list'.
     One word is never a decision, a deferral or a bug report."""
@@ -1446,7 +1107,6 @@ def cmd_state(pl):
     ms = mstate(pl)
     print("next: %s%s   (%s)" % (v, " " + str(p.id) if p else "", why))
     if ms.get("active"): print("active: %s · mode %s · since %s" % (ms["active"], ms.get("mode", "?"), ms.get("since", "?")))
-    if ms.get("fix"): print("open fix: %s" % ms["fix"]["symptom"])
     fs = ms.get("full_suite")
     print("full suite: last passed %s at %s" % (fs["passed"], fs["commit"][:7]) if fs else "full suite: not passed yet")
     t = read(pl / "STATE.md")
@@ -1505,7 +1165,6 @@ def cfg_verify(pl, key, value):
         save_config(pl, cfg); return print("verify.%s = %s" % (name, step_text(v[name])))
     if r == "remove": v.pop(name, None); save_config(pl, cfg); return print("verify.%s removed" % name)
     m = re.match(r"^(agent|skip):\s*(.+)$", r, re.S)
-    if not m: wc_exact_refuse(r)
     old = v.get(name)
     if m: v[name] = {m.group(1): m.group(2).strip()}
     elif isinstance(old, dict) and "run" in old: v[name] = dict(old, run=r)           # a new command keeps the step's paths and milestone flag
@@ -1529,33 +1188,15 @@ def cfg_preset(pl, value):
     save_config(pl, cfg)
     print("preset = %s%s" % (r, " (added %s)" % ", ".join(added) if added else ""))
 
-def cfg_protected(pl, value):
-    """`gsdf cfg protected` lists the never-loosen files; `add <file…>` adds existing files and relocks. Taking a file off
-    the list loosens a gate (rule 5): that is the owner's call, not a setting."""
-    files = as_list(config(pl).get("protected"))
-    if not value: return print("\n".join(files) or "(no protected files: gsdf cfg protected add <file>…)")
-    op, rest = value[0], [x for x in value[1:] if x.strip()]
-    if op == "remove": raise GsdfError("taking a file off the protected list loosens a gate (rule 5): only with the owner's OK, by editing the list with them")
-    if op != "add" or not rest: raise GsdfError("gsdf cfg protected [add <file>…]")
-    for f in rest:
-        if not (pl.parent / f).is_file(): raise GsdfError("%s is not a file in this project" % f)
-    cfg = config(pl, strict=True); cfg["protected"] = files + [f for f in rest if f not in files]; save_config(pl, cfg)
-    want = json.loads(read(pl / "protected.lock") or "{}")
-    for f in rest: want[f] = hashlib.sha256((pl.parent / f).read_bytes()).hexdigest()
-    write(pl / "protected.lock", json.dumps(want, indent=2) + "\n")
-    print("protected: %s" % ", ".join(cfg["protected"]))
-
 def cmd_cfg(pl, a):
     if a.key == "verify" or (a.key or "").startswith("verify."): return cfg_verify(pl, a.key, a.value)
     if a.key == "preset": return cfg_preset(pl, a.value)
-    if a.key == "protected": return cfg_protected(pl, a.value)
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
-            sh = ("set" if v else "(none)") if k in ("rebuild", "tune_build") else ("on" if v is True else "off" if v is False else str(v))
+            sh = ("set" if v else "(none)") if k == "rebuild" else ("on" if v is True else "off" if v is False else str(v))
             print("%-20s %-8s %s" % (k, sh, h))
         print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
-        print("%-20s %-8s %s" % ("protected", len(as_list(config(pl).get("protected"))), "never-loosen files: gsdf cfg protected [add <file>…]"))
         print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
         return print("\nchange one: gsdf cfg <setting> <value>")
     k = a.key
@@ -2090,6 +1731,8 @@ def cmd_bugs(a):
     print("\nfixed one: gsdf bugs --fixed <id> <commit or note>")
 
 
+KIT_SKILL = "gsdf-sdk"     # the kit's own skill: its rules and the SDK lookup every builder follows
+
 # =====================================================================================
 # Plugin kit — the GSDF SDK (our own, derived from the Sonore SDK, Apache-2.0) plus tools.
 # Installed with GSDF for everyone; dormant until `gsdf kit link` in a plugin project.
@@ -2102,12 +1745,15 @@ KIT_TOOLS = {   # pinned: a tool update is a deliberate GSDF release, like an SD
     ("Linux", "pluginval"): "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip",
     ("Linux", "clap-validator"): "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip",
 }
+SDK_REPO = os.environ.get("GSDF_SDK_REPO", "https://github.com/Daftsins/gsdf-sdk.git")
 def kit_root():
+    """The GSDF SDK checkout (its own repo since GSDF 3.0): GSDF_KIT, the one install.sh clones beside
+    the CLI (<install>/gsdf/sdk), a 2.x install's copy, or a gsdf-sdk checkout next to a GSDF source checkout."""
     here = Path(__file__).resolve().parent
     for c in [Path(os.environ["GSDF_KIT"]) if os.environ.get("GSDF_KIT") else None,
-              here.parent / "gsdf" / "plugin-kit", here.parent / "plugin-kit"]:
+              here.parent / "gsdf" / "sdk", here.parent / "gsdf" / "plugin-kit", here.parent.parent / "gsdf-sdk"]:
         if c and (c / "framework" / "sdk" / "CMakeLists.txt").exists(): return c
-    raise GsdfError("plugin kit not found — reinstall GSDF (the kit ships with it)")
+    raise GsdfError("GSDF SDK not found — `gsdf update` (or install.sh) clones it from %s" % SDK_REPO)
 def kit_info(k):
     """The SDK's version (sdk/include/gsdf/version.h, its one source) and where it came from (ORIGIN)."""
     fw = k / "framework"
@@ -2232,7 +1878,7 @@ TOOLCHAIN = {"Darwin": {
     # Digest: https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-SHA-256.txt
     "cmake": [(None, "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-macos-universal.tar.gz",
                "e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d")]}}
-CMAKE_MIN = (3, 21)          # the SDK's cmake_minimum_required (plugin-kit/framework/sdk/CMakeLists.txt)
+CMAKE_MIN = (3, 21)          # the SDK's cmake_minimum_required (gsdf-sdk framework/sdk/CMakeLists.txt)
 TOOL_LINKS = {"cmake": ("cmake", "ctest", "cpack"), "node": ("node",)}
 
 def cmake_version(path):
@@ -2420,25 +2066,6 @@ def product_bundles(root, build="build"):
 # What a dev build of a plugin carries and a release never does: the reader's status tag (`gsdf::TuningLive`, gsdf/tuning.h,
 # compiled only when GSDF_TUNING is on) and the file path gsdf_add_plugin compiles in (<source folder>/tuning/values.json, with
 # either slash). check_no_tuning.py reads this list too: the marks live here once.
-TUNING_MARKS = (b"gsdf-tuning-reader/", b"tuning/values.json", b"tuning\\values.json")
-TUNING_CHUNK = 1 << 20  # bytes read at a time: a binary is not held whole in memory; 1 MiB is a size choice, not a measurement
-
-def tuning_marks_in(path):
-    """The TUNING_MARKS found in a file, or in every regular file under a folder (a bundle). A mark split across a chunk edge is found."""
-    path = Path(path)
-    files = sorted(f for f in path.rglob("*") if f.is_file() and not f.is_symlink()) if path.is_dir() else [path]
-    keep = max(map(len, TUNING_MARKS)) - 1; found = []
-    for f in files:
-        tail = b""
-        with open(f, "rb") as fh:
-            while True:
-                chunk = fh.read(TUNING_CHUNK)
-                if not chunk: break
-                data = tail + chunk
-                found += [m for m in TUNING_MARKS if m in data and m not in found]
-                tail = data[-keep:]
-    return found
-
 def name_fixtures(fixtures, manifests):
     for f in fixtures: print("SKIP fixture %s: not a product (not in %s)" % (f.name, ", ".join("build/" + m for m in manifests)))
 
@@ -2478,9 +2105,6 @@ def cmd_kit_validate(pl, k, info):
     for b, _ in products:
         if not b.exists(): fails += 1; print("FAIL validate: %s is listed in the build's products but is not built — build first" % b.name)
     found = {e: [b for b in bs if b.exists()] for e, bs in found.items()}
-    for bs in found.values():
-        for b in bs:
-            if tuning_marks_in(b): fails += 1; print("FAIL tuning: %s is a dev build (it reads tuning/values.json) — gsdf rebuild makes the release" % b.name)
     def run(name, cmd, timeout, const):
         nonlocal fails
         code, out, secs, stopped = run_quiet(cmd, root, pl / "logs" / ("validate-%s.log" % slug(name)), timeout)
@@ -2539,7 +2163,7 @@ def cmd_kit_validate(pl, k, info):
 # flush and through process, with the parameter's cookie and with none, read back each time.
 CLAP_PARAM_IS_STEPPED, CLAP_EVENT_PARAM_VALUE = 1 << 0, 5
 # The one block the probe processes: the rate and size the SDK's own CLAP tests activate at
-# (plugin-kit/framework/sdk/tests: activate(48000.0, 1, 64)). The buffers are this size, and so is the block.
+# (gsdf-sdk framework/sdk/tests: activate(48000.0, 1, 64)). The buffers are this size, and so is the block.
 PROBE_RATE, PROBE_FRAMES = 48000.0, 64
 LONE_SWITCH_TESTS = "^param-set-(events|no-cookies)$"
 
@@ -2730,25 +2354,6 @@ def hook_secret(d):
                     return "`%s` would read %s, which holds secrets. Ask the user instead." % (toks[0], t)
     return None
 
-def hook_context(d):
-    sid = str(d.get("session_id") or "")
-    if not sid or re.search(r"[/\\]|\.\.", sid): return None
-    try: rem = float(json.loads(Path(tempfile.gettempdir(), "claude-ctx-%s.json" % sid).read_text()).get("remaining_percentage"))
-    except Exception: return None
-    level = "critical" if rem <= 25 else "warning" if rem <= 35 else None
-    st_f = Path(tempfile.gettempdir(), "gsdf-ctxwarn-%s.json" % sid)
-    try: st = json.loads(st_f.read_text())
-    except Exception: st = {"level": None, "calls": 0}
-    st["calls"] = st.get("calls", 0) + 1
-    out = None
-    if level and (level != st.get("level") or st["calls"] >= 5):
-        out = ("Context is %d%% left. " % rem) + ("Stop now: finish the current step, then /gsdf:pause so a fresh session can resume."
-               if level == "critical" else "Wrap up the current task soon; don't start a new plan in this session.")
-        st = {"level": level, "calls": 0}
-    try: st_f.write_text(json.dumps(st))
-    except Exception: pass
-    return out
-
 def shell_top(cmd):
     """The command text the shell runs as commands: heredoc bodies removed (they are data)."""
     return re.sub(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", "", cmd, flags=re.S)
@@ -2811,7 +2416,13 @@ def commit_message(cmd):
         if t in ("&&", "||", ";", "|"): break
         if t in ("-m", "--message") and i + 1 < len(toks): parts.append(toks[i + 1]); i += 2; continue
         if t.startswith("--message="): parts.append(t.split("=", 1)[1])
-        elif t.startswith("-m") and len(t) > 2 and not t.startswith("--"): parts.append(t[2:])
+        elif re.match(r"^-[A-Za-z]+", t) and "m" in t[1:]:
+            # short flags bundle (-qm, -am, -qam): git reads `m` as taking the rest of the token, else the next one.
+            # A flag that takes a value before it (-F, -C, -c, -S, -t) swallows the rest, so no -m follows it.
+            k = t.index("m", 1)
+            if not re.search(r"[FCcSt]", t[1:k]):
+                if t[k + 1:]: parts.append(t[k + 1:])
+                elif i + 1 < len(toks): parts.append(toks[i + 1]); i += 2; continue
         i += 1
     return "\n\n".join(parts) if parts else None
 
@@ -2832,9 +2443,6 @@ def cmd_hook(name):
             if not pl: return 0
             probs = commit_problems(msg, pl) if msg is not None else ([] if re.search(r"--no-edit|-F\b|-C\b", cmd) else ["pass the message with -m so it can be checked"])
             if probs: sys.stderr.write("gsdf commit rules: " + "; ".join(probs) + "\n"); return 2
-        elif name == "context":
-            w = hook_context(d)
-            if w: print(json.dumps({"hookSpecificOutput": {"hookEventName": d.get("hook_event_name", "PostToolUse"), "additionalContext": w}}))
         elif name == "session":
             if d.get("cwd"): os.chdir(d["cwd"])
             cmd_update_bg()
@@ -2851,243 +2459,6 @@ def cmd_hook(name):
 # =====================================================================================
 # CLI
 # =====================================================================================
-# =====================================================================================
-# gsdf tune — move a plugin's values by ear, keep versions, bake the chosen ones into plugin.cpp
-# =====================================================================================
-# The plugin side is <gsdf/tuning.h>: plugin.cpp holds ONE `static constexpr gsdf::TuningValue <ident>[] = {` table,
-# one row per line; the dev build reads <folder of plugin.cpp>/tuning/values.json and answers in tuning/status.txt.
-# Twice REQ-58's 500 ms budget from a write to heard (the reader's own bound is 316 ms: kTuningWatchMs in tuning.h).
-TUNE_CONFIRM_S = 1.0
-TUNE_POLL_S = 0.02       # how often set looks at the status file: a fifth of the reader's 100 ms watch (kTuningWatchMs), so it adds at most 20 ms
-FNV_OFFSET = 0xcbf29ce484222325   # FNV-1a 64-bit offset basis (published FNV parameter; <gsdf/tuning.h> fnv1a64 uses the same)
-FNV_PRIME = 0x100000001b3         # FNV 64-bit prime (published FNV parameter)
-FLOAT32_DIGITS = 9                # decimal digits that always identify one float32 (IEEE 754 binary32: max_digits10)
-TUNE_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
-TUNE_START = re.compile(r"static\s+constexpr\s+gsdf::TuningValue\s+\w+\s*\[\s*\]\s*=\s*\{")
-TUNE_ROW = re.compile(r'^[ \t]*\{"(?P<name>[a-z][a-z0-9_]*)",[ \t]*(?P<val>%s)f,[ \t]*(?P<min>%s)f,[ \t]*(?P<max>%s)f,[ \t]*"(?P<unit>[^"\\]*)"\},[ \t]*(?://.*)?$' % (TUNE_NUM, TUNE_NUM, TUNE_NUM))
-TUNE_MARK = re.compile(r"^[ \t]*// set by ear, ")
-TUNE_VERSION = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-
-def fnv1a64(data):
-    """FNV-1a 64 of bytes, 16 lowercase hex digits: what the dev build puts in its status line for a file."""
-    h = FNV_OFFSET
-    for b in data: h = ((h ^ b) * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return "%016x" % h
-
-# The largest finite IEEE 754 binary32 value, (2 - 2**-23) * 2**127 (IEEE 754-2019 §3.3, binary32: emax 127, p 24).
-FLT_MAX = (2 - 2 ** -23) * 2 ** 127
-
-def f32(x):
-    """x as the float32 the plugin plays (the dev build reads a double and casts it)."""
-    import struct
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-def f32_text(x):
-    """The shortest decimal that reads back as float32 x, with a `.` or an exponent (no `f`)."""
-    v = f32(x)
-    for digits in range(1, FLOAT32_DIGITS + 1):
-        s = "%.*g" % (digits, v)
-        if f32(float(s)) == v: break
-    if "e" in s and 1e-4 <= abs(v) < 1e15:          # %g writes 4e+02 for 400 at one digit: a person writes 400
-        from decimal import Decimal
-        s = format(Decimal(s), "f")
-    return s if re.search(r"[.eE]", s) else s + ".0"
-
-def num_text(x):
-    """A number as a person writes it: 400, not 400.0."""
-    return str(int(x)) if x == int(x) and abs(x) < 1e15 else repr(x)
-
-def tuning_rows(text):
-    """The rows of plugin.cpp's one tuning table: [(name, value_text, min, max, unit, line_index)], texts without
-    their `f`. Zero or several tables, or a row not in the one-line form, is an error that names the line."""
-    lines = text.splitlines()
-    starts = [i for i, l in enumerate(lines) if TUNE_START.search(l)]
-    if not starts: raise GsdfError("no tuning table in plugin.cpp (a `static constexpr gsdf::TuningValue <name>[] = {` with one row per line)")
-    if len(starts) > 1: raise GsdfError("%d tuning tables in plugin.cpp (lines %s): there must be exactly one" % (len(starts), ", ".join(str(i + 1) for i in starts)))
-    out = []
-    for i in range(starts[0] + 1, len(lines)):
-        l = lines[i].strip()
-        if l.startswith("};") or l == "}": return out
-        if not l or l.startswith("//"): continue
-        m = TUNE_ROW.match(lines[i])
-        if not m: raise GsdfError('plugin.cpp line %d is not a tuning row: %s\n  rows are one per line: {"<name>", <value>f, <min>f, <max>f, "<unit>"},' % (i + 1, lines[i].strip()))
-        out.append((m["name"], m["val"], m["min"], m["max"], m["unit"], i))
-    raise GsdfError("the tuning table in plugin.cpp (line %d) has no closing `};`" % (starts[0] + 1))
-
-def tune_values_read(text):
-    """{name: number} from a tuning file (JSON with // comments, as <gsdf/tuning.h> reads it)."""
-    plain = re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
-    try: d = json.loads(plain)
-    except ValueError as e: raise GsdfError("the tuning file is not valid JSON (%s)" % e)
-    if not isinstance(d, dict) or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in d.values()):
-        raise GsdfError("the tuning file must be one { } of numbers")
-    return d
-
-def tune_range(name, v, rows):
-    """Row `name`'s (min, max, unit); a GsdfError naming the value and the range when v is outside it. Compared as
-    float32, as the dev build does: a file may name a range end as a decimal."""
-    row = next((r for r in rows if r[0] == name), None)
-    if not row: raise GsdfError("%s: no such tuning value; the names are %s" % (name, ", ".join(r[0] for r in rows)))
-    lo, hi = float(row[2]), float(row[3]); unit = " " + row[4] if row[4] else ""
-    if v != v or abs(v) == float("inf") or abs(v) > FLT_MAX or f32(v) < f32(lo) or f32(v) > f32(hi):
-        raise GsdfError("%s: %s is outside %s to %s%s" % (name, num_text(v), num_text(lo), num_text(hi), unit))
-    return lo, hi, unit
-
-def tune_header(rows):
-    out = ["// gsdf tune: the values the dev build plays instead of plugin.cpp's. Move them with `gsdf tune set`."]
-    for r in rows: out.append("// %s  %s to %s%s  (plugin.cpp: %s)" % (r[0], num_text(float(r[2])), num_text(float(r[3])), " " + r[4] if r[4] else "", num_text(float(r[1]))))
-    return "\n".join(out) + "\n"
-
-def tune_values_text(rows, values):
-    """The values file: the comment header, then the moved values in table order."""
-    body = ",\n".join('  "%s": %s' % (r[0], num_text(values[r[0]])) for r in rows if r[0] in values)
-    return tune_header(rows) + ("{\n%s\n}\n" % body if body else "{}\n")
-
-def tune_bake_text(cpp_text, values, session, day):
-    """(new plugin.cpp text, moves) for the values of a tuning file. A row whose float32 differs gets the shortest
-    decimal that reads back the same, and `// set by ear, <day>, tuning session <session>` on the line above (an older
-    such line is replaced). moves = [(name, old, new)] as display text. Every other byte is untouched."""
-    rows = tuning_rows(cpp_text)
-    for name, v in values.items(): tune_range(name, v, rows)
-    lines = cpp_text.splitlines(keepends=True); moves = []
-    for name, val, lo, hi, unit, i in sorted(tuning_rows(cpp_text), key=lambda r: -r[5]):
-        if name not in values or f32(values[name]) == f32(float(val)): continue
-        new = f32_text(values[name]); m = TUNE_ROW.match(lines[i].rstrip("\r\n"))
-        lines[i] = lines[i][:m.start("val")] + new + lines[i][m.end("val"):]
-        eol = "\r\n" if lines[i].endswith("\r\n") else "\n"
-        mark = "%s// set by ear, %s, tuning session %s%s" % (re.match(r"[ \t]*", lines[i]).group(0), day, session, eol)
-        if i > 0 and TUNE_MARK.match(lines[i - 1]): lines[i - 1] = mark
-        else: lines.insert(i, mark)
-        moves.append((name, num_text(float(val)), new))
-    return "".join(lines), sorted(moves, key=lambda m: [r[0] for r in rows].index(m[0]))
-
-def tune_is_plugin(pl):
-    cfg = config(pl); preset = cfg.get("preset") or "generic"
-    if not (preset.startswith("plugin") or cfg.get("kit")):
-        raise GsdfError("gsdf tune is for plugins only (preset %s, not linked to the plugin kit)" % preset)
-
-class TuneFiles:
-    """Where one project's tuning files are: beside the plugin.cpp that holds the table."""
-    def __init__(self, pl):
-        self.root = pl.parent; self.rel = setting(pl, "tune_source"); self.cpp = self.root / self.rel
-        self.dir = self.cpp.parent / "tuning"; self.values = self.dir / "values.json"; self.status = self.dir / "status.txt"
-        self.versions = self.dir / "versions"
-    def rows(self):
-        if not self.cpp.exists(): raise GsdfError("%s does not exist — gsdf cfg tune_source <the plugin.cpp with the tuning table>" % self.rel)
-        return tuning_rows(read(self.cpp))
-    def current(self):
-        return tune_values_read(read(self.values)) if self.values.exists() else {}
-    def status_line(self):
-        ls = read(self.status).splitlines()
-        return ls[1] if len(ls) > 1 and ls[0].startswith("gsdf-tuning-reader/") else ""
-
-def tune_confirm(tf, data):
-    """Wait up to TUNE_CONFIRM_S for the dev build's status to name `data`'s hash. Prints the outcome; returns the exit code."""
-    want = fnv1a64(data); end = time.monotonic() + TUNE_CONFIRM_S
-    while True:
-        parts = tf.status_line().split(None, 2)
-        if len(parts) >= 2 and parts[1].rstrip(":") == want and parts[0] in ("loaded", "refused"):
-            if parts[0] == "loaded": print("heard: the dev build loaded it"); return 0
-            print("refused by the dev build: %s" % (tf.status_line().split(": ", 1)[1] if ": " in tf.status_line() else tf.status_line())); return 1
-        if time.monotonic() >= end: break
-        time.sleep(TUNE_POLL_S)
-    # Written but not heard is not success: exit 3, like a verify step still waiting on a person (review 2026-12-11).
-    print("written, NOT heard: no dev build confirmed it within %g s. Is the dev build open in the DAW (gsdf tune start N "
-          "installs it)? If it is, it reads the tuning folder beside the first source of gsdf_add_plugin, which must be %s"
-          % (TUNE_CONFIRM_S, tf.dir))
-    return 3
-
-def tune_log(pl, p, text):
-    with locked(pl): make_dir(pl, p); iter_log(p, text)
-
-def tune_play(tf, rows, values, moved=()):
-    """Write the values file (atomic: the plugin never reads half of it), then wait to be heard. A value whose row left
-    plugin.cpp is named as dropped: the dev build would refuse the whole file for an unknown name."""
-    names = {r[0] for r in rows}
-    for gone in sorted(n for n in values if n not in names): print("dropped %s: plugin.cpp has no such tuning value" % gone)
-    text = tune_values_text(rows, values); write(tf.values, text)
-    for m in moved: print(m)
-    return tune_confirm(tf, text.encode("utf-8"))
-
-def cmd_tune(pl, a):
-    tune_is_plugin(pl); tf = TuneFiles(pl); sub = a.sub
-    if sub == "start":
-        p = find(pl, a.phase); st = phase_state(pl, p)
-        if VERB.get(st) != "iterate": raise GsdfError("phase %s is %s, not in iterate: tuning is for a built phase (gsdf next says what is next)" % (p.id, st))
-        c = setting(pl, "tune_build")
-        if not c: raise GsdfError('nothing to build the tuning build with. Set it: gsdf cfg tune_build "<command that builds it with -DGSDF_TUNING=ON and installs it>"')
-        rows = tf.rows(); warn_cloud(pl.parent)
-        code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "tune-build.log", REBUILD_TIMEOUT, keep=True)
-        if code:
-            print(fail_excerpt(out, 15)); print("tune build FAILED (%s, %ds) — full log: .planning/logs/tune-build.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
-        if not tf.values.exists(): write(tf.values, tune_values_text(rows, {}))
-        tune_log(pl, p, "tune: session %s started" % p.id)
-        print("tuning build installed (%ds). Reload the plugin once in the DAW; then: gsdf tune set <name>=<value>" % secs); return 0
-    rows = tf.rows()
-    if sub == "values":
-        have = tf.current()
-        for r in rows:
-            print("%-20s %-10s %-10s %s to %s%s" % (r[0], num_text(float(r[1])), num_text(have[r[0]]) if r[0] in have else "-", num_text(float(r[2])), num_text(float(r[3])), " " + r[4] if r[4] else ""))
-        print(tf.status_line() or "no dev build has read the file yet"); return 0
-    if sub == "set":
-        have = tf.current() if tf.values.exists() else {}; asked = {}
-        for mv in a.moves:
-            name, eq, num = mv.partition("=")
-            if not eq or not name or not num: raise GsdfError("%r: write each move as name=value" % mv)
-            try: v = float(num)
-            except ValueError: raise GsdfError("%s: %r is not a number" % (name, num))
-            if v != v or abs(v) == float("inf"): raise GsdfError("%s: %r is not a number" % (name, num))
-            tune_range(name, v, rows); asked[name] = v
-        moved = []
-        for name, v in asked.items():
-            r = next(r for r in rows if r[0] == name); was = have.get(name, float(r[1]))
-            moved.append("%s %s → %s%s" % (name, num_text(was), num_text(v), " " + r[4] if r[4] else ""))
-        have.update(asked)
-        return tune_play(tf, rows, have, moved)
-    if sub == "log":
-        tune_log(pl, find(pl, a.phase), "tune: " + " ".join(a.text)); return 0
-    if sub == "save":
-        if not TUNE_VERSION.match(a.name): raise GsdfError("a version name is a-z0-9 and dashes, starting with a letter or digit (got %r)" % a.name)
-        if not tf.values.exists(): raise GsdfError("nothing to save: no tuning file yet (gsdf tune set ...)")
-        f = tf.versions / (a.name + ".json")
-        if f.exists() and not a.replace: raise GsdfError("version %s exists: gsdf tune save %s --replace to overwrite it" % (a.name, a.name))
-        write(f, read(tf.values)); print("saved %s" % a.name); return 0
-    if sub == "load":
-        f = tf.versions / (a.name + ".json")
-        if not TUNE_VERSION.match(a.name) or not f.exists():
-            have = sorted(x.stem for x in tf.versions.glob("*.json")) if tf.versions.is_dir() else []
-            raise GsdfError("no version %s (saved: %s)" % (a.name, ", ".join(have) or "none"))
-        text = read(f); write(tf.values, text); print("playing %s" % a.name)
-        return tune_confirm(tf, text.encode("utf-8"))
-    if sub == "versions":
-        names = sorted(tf.versions.glob("*.json")) if tf.versions.is_dir() else []
-        if not names: print("no saved versions (gsdf tune save <name>)"); return 0
-        playing = tf.values.read_bytes() if tf.values.exists() else None
-        for f in names:
-            v = tune_values_read(read(f))
-            vals = ", ".join("%s %s" % (r[0], num_text(v[r[0]])) for r in rows if r[0] in v) or "plugin.cpp's values"
-            print("%-16s %s%s" % (f.stem, vals, "   ← playing" if f.read_bytes() == playing else ""))
-        return 0
-    if sub == "bake":
-        p = find(pl, a.phase); values = tf.current(); cpp = read(tf.cpp)
-        new, moves = tune_bake_text(cpp, values, p.id, date.today().isoformat())
-        if not moves: print("nothing to bake"); return 0
-        try:
-            write(tf.cpp, new)
-            after = tuning_rows(read(tf.cpp)); now_rows = {r[0]: r[1] for r in after}
-            for r in rows:   # what plugin.cpp holds must be the float32 the dev build played
-                want = f32(values[r[0]]) if r[0] in values else f32(float(r[1]))
-                if f32(float(now_rows[r[0]])) != want: raise GsdfError("%s: plugin.cpp now holds %s, which does not read back as the value the dev build played (%s)" % (r[0], now_rows[r[0]], num_text(values.get(r[0], float(r[1])))))
-        except BaseException:
-            write(tf.cpp, cpp); raise
-        write(tf.values, tune_values_text(after, {}))
-        text = ", ".join("%s %s → %s" % m for m in moves)
-        tune_log(pl, p, "tune: baked %s into %s" % (text, tf.rel))
-        print("baked into %s:\n%s\nset by ear, tuning session %s; the values file is reset, so the dev build keeps playing the same sound." % (tf.rel, "\n".join("  " + "%s %s → %s" % m for m in moves), p.id))
-        print("next: gsdf rebuild installs the release build"); return 0
-    raise GsdfError("unknown tune command %s" % sub)
-
-
 def build_parser():
     ap = argparse.ArgumentParser(prog="gsdf", description=__doc__.split("\n")[0])
     ap.add_argument("-V", "--version", action="store_true", help="version and install path")
@@ -3098,47 +2469,32 @@ def build_parser():
         return p
     add("next", "the next step: plan|execute|iterate|blocked|waiting <id>, milestone-done or new-project").add_argument("--why", action="store_true", help="say which rule decided")
     add("state", "where things stand: next step, active phase, open fix, decisions")
-    n = add("note", "record a decision in STATE.md; --retire <words> --why \"<what replaced it>\" retires one"); n.add_argument("text", nargs="*")
-    n.add_argument("--retire", nargs="+", metavar="WORDS"); n.add_argument("--why", nargs="+")
+    n = add("note", "record a decision in STATE.md"); n.add_argument("text", nargs="*")
     n = add("defer", "record a deferred item in STATE.md; --done <words> --how \"<what settled it>\" removes one"); n.add_argument("text", nargs="*")
     n.add_argument("--done", nargs="+", metavar="WORDS"); n.add_argument("--how", nargs="+")
     add("check", "every structural problem in .planning/, at once (exit 1 if any)")
-    ph = add("phase", "phase position: list | dir | start | advance | skip | retire")
+    ph = add("phase", "phase position: list | dir | start | advance | skip")
     pss = ph.add_subparsers(dest="sub", metavar="<sub>", required=True)
     pss.add_parser("list", help="phases in ROADMAP order with their state")
     pss.add_parser("dir", help="the phase's directory (created if missing)").add_argument("phase", nargs="?")
     s = pss.add_parser("start", help="make a phase the active one"); s.add_argument("phase"); s.add_argument("mode", nargs="?", default="plan", choices=["plan", "execute", "iterate", "approve"])
     pss.add_parser("advance", help="approve's bookkeeping: mark complete, move to the next phase").add_argument("phase")
     s = pss.add_parser("skip", help="skip a phase on purpose"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
-    s = pss.add_parser("retire", help="move a phase's old dir to phases/.retired/ (phase left the roadmap or its id means new work)"); s.add_argument("phase"); s.add_argument("reason", nargs="+")
-    s = add("plans", "a phase's plans, parsed, as JSON; --supersede marks one that never ran, or a blocked/partial one, as replaced", True)
-    s.add_argument("--supersede", metavar="PLAN"); s.add_argument("--why", nargs="+", default=[])
+    add("plans", "a phase's plans, parsed, as JSON", True)
     add("waves", "execution waves, as JSON", True)
-    add("conflicts", "exit 1 if two plans in one wave write the same file or drive the same app", True)
-    add("lint", "plan gates; exit 1 naming the plan and the problem", True)
+    add("lint", "can the plans be read and ordered? exit 1 naming the plan and the problem", True)
     add("context", "the planner's briefing for a phase", True)
     add("tryit", "what to try, from the phase's summaries", True)
-    v = add("verify", "run every verify step; exit 0 pass, 1 fail, 2 none configured, 3 agent steps pending")
+    v = add("verify", "run the verify steps for what changed; exit 0 pass, 1 fail, 2 none configured")
     v.add_argument("phase", nargs="?"); v.add_argument("--plans", action="store_true", help="also run every plan's shell checks")
     v.add_argument("--full", action="store_true", help="the whole suite: every step whatever its paths, milestone-only ones too (plan checks are not replayed)")
     v.add_argument("--fresh", action="store_true", help="run every step even if it passed on this same tree before")
-    v = add("verify-record", "record an agent verify step's result"); v.add_argument("key"); v.add_argument("result", choices=["pass", "fail"]); v.add_argument("note", nargs="+"); v.add_argument("--phase"); v.add_argument("--full", action="store_true", help="record for gsdf verify --full")
     v = add("milestone", "close the finished milestone: runs gsdf verify --full, refuses on a failure, then archives the roadmap and phases")
     v.add_subparsers(dest="sub", metavar="<sub>", required=True).add_parser("close", help="close it").add_argument("name", nargs="+")
-    add("red", "before work: prove a plan's checks fail (e.g. gsdf red 03-02)").add_argument("plan")
-    fx = add("fix", "root-cause fix gate: start | done | check | abandon")
-    fss = fx.add_subparsers(dest="sub", metavar="<sub>", required=True)
-    s = fss.add_parser("start", help="reproduce first: the check must fail now"); s.add_argument("symptom", nargs="+")
-    s.add_argument("--check", required=True, help='a command that fails because of the bug, or "agent:<what you hear/see>"')
-    s.add_argument("--files", required=True, help="the area this fix touches, comma separated: files, or file:function in a large file; tests don't count"); s.add_argument("--phase"); s.add_argument("--reviewed", help="what the root-cause review with the user decided")
-    s = fss.add_parser("done", help="the check passes; log cause and family"); s.add_argument("--cause", required=True); s.add_argument("--family", required=True); s.add_argument("--files")
-    s = fss.add_parser("check", help="re-point an open fix whose check was wrong; the new check must fail now"); s.add_argument("check"); s.add_argument("--why", required=True)
-    fss.add_parser("abandon", help="end an open fix without a fix, with the reason").add_argument("why", nargs="+")
-    pr = add("protect", "never-loosen files: lock | status | accept"); pr.add_argument("action", choices=["lock", "status", "accept"]); pr.add_argument("reason", nargs="?")
     it = add("iter", "iterate log: start | log | list | count")
     iss = it.add_subparsers(dest="sub", metavar="<sub>", required=True)
     iss.add_parser("start").add_argument("phase", nargs="?")
-    s = iss.add_parser("log", help='gsdf iter log <id> "<want> → <did> [files]"'); s.add_argument("phase"); s.add_argument("text", nargs="+")
+    s = iss.add_parser("log", help='gsdf iter log <id> "<want> → <did> [files]" [--cause "<the mechanism, for a fix>"]'); s.add_argument("phase"); s.add_argument("text", nargs="+"); s.add_argument("--cause")
     iss.add_parser("list").add_argument("phase", nargs="?")
     iss.add_parser("count").add_argument("phase", nargs="?")
     q = add("quick", "list quick tasks, or start one: gsdf quick <words…>"); q.add_argument("slug", nargs="*", default=None)
@@ -3146,7 +2502,7 @@ def build_parser():
     c = add("cfg", "how GSDF behaves here; with a value, writes config.json"); c.add_argument("key", nargs="?"); c.add_argument("value", nargs=argparse.REMAINDER)   # a command's own --flags are part of the value
     add("rules", "the rules every change must follow (universal + this project's preset)")
     i = add("init", "scaffold .planning/ here"); i.add_argument("name"); i.add_argument("--preset", default="generic")
-    add("migrate", "convert a 1.x / GSD project to the 2.0 format (dry run unless --apply)").add_argument("--apply", action="store_true")
+    add("migrate", "convert a 1.x / GSD project to the current format (dry run unless --apply)").add_argument("--apply", action="store_true")
     c = add("commit-check", "check a commit message against the commit rules"); c.add_argument("message", nargs="*"); c.add_argument("--hook", action="store_true", help="read a PreToolUse hook payload on stdin")
     u = add("update", "compare with GitHub and reinstall when behind")
     for f in ("--check", "--force", "--main", "--bg", "--probe"): u.add_argument(f, action="store_true")
@@ -3162,20 +2518,10 @@ def build_parser():
     n = kss.add_parser("new", help="generate a plugin project from the kit"); n.add_argument("name", nargs="+"); n.add_argument("--dir"); n.add_argument("--vendor"); n.add_argument("--instrument", action="store_true")
     kss.add_parser("link", help="wire this project to the kit: MCP server, skill, kit version, validate step")
     kss.add_parser("validate", help="clap-validator, pluginval 10 and auval on every built bundle")
-    s = kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders"); s.add_argument("--build", default="build", help="the build folder whose products to copy (default build; gsdf tune uses build-tune)")
+    s = kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders"); s.add_argument("--build", default="build", help="the build folder whose products to copy (default build)")
     kss.add_parser("clap-probe", help="a .clap's parameters; for a lone on/off one, that it takes a value (validate uses it)").add_argument("bundle")
-    tn = add("tune", "plugins: move values by ear in a dev build, keep named versions, bake the chosen ones into plugin.cpp")
-    tss = tn.add_subparsers(dest="sub", metavar="<sub>", required=True)
-    tss.add_parser("start", help="build and install the dev build for a phase in iterate").add_argument("phase")
-    tss.add_parser("values", help="what can move, what plugin.cpp holds, what the file holds, and what the dev build last said")
-    s = tss.add_parser("set", help="move values: gsdf tune set duck_release_ms=400 ..."); s.add_argument("moves", nargs="+", metavar="name=value")
-    s = tss.add_parser("log", help='record an accepted move: gsdf tune log <id> "<what they heard> → <what moved>"'); s.add_argument("phase"); s.add_argument("text", nargs="+")
-    s = tss.add_parser("save", help="keep the playing values as a named version"); s.add_argument("name"); s.add_argument("--replace", action="store_true")
-    tss.add_parser("load", help="play a saved version").add_argument("name")
-    tss.add_parser("versions", help="the saved versions, the playing one marked")
-    tss.add_parser("bake", help="write the moved values into plugin.cpp as constants, marked 'set by ear'").add_argument("phase")
     add("statusline", "Claude Code status line")
-    add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "context", "session"])
+    add("hook", "Claude Code hook entry point (reads the hook payload on stdin)").add_argument("name", choices=["secret", "commit", "session"])
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")
     b = add("bugs", "open bug reports, grouped by class"); b.add_argument("--fixed"); b.add_argument("note", nargs="*"); b.add_argument("--count", action="store_true")
     return ap
@@ -3214,14 +2560,13 @@ def main(argv):
     pl = pl or need()
     if c == "migrate": sys.exit(cmd_migrate(pl, a.apply))
     if c == "defer" and a.done: return cmd_defer_done(pl, " ".join(a.done), " ".join(a.how or []))
-    if c == "note" and a.retire: return cmd_note_retire(pl, " ".join(a.retire), " ".join(a.why or []))
     if c in ("note", "defer") and " ".join(a.text).strip().lower() in LIST_WORDS:
         return print(section(read(pl / "STATE.md"), "Decisions" if c == "note" else "Deferred") or "(none)")
     # Writers serialise on the lock. Readers never wait (files are written atomically), and the
     # long runners (verify, red, rebuild, fix's checks) hold it only around their own writes,
     # so a 25-minute verify no longer stalls `gsdf state` or `gsdf context`.
-    reader = c in ("state", "check", "waves", "conflicts", "lint", "context", "tryit", "verify", "red", "rebuild", "fix", "milestone", "tune") \
-        or (c == "plans" and not a.supersede) or (c == "phase" and a.sub == "list") or (c == "iter" and a.sub in ("list", "count")) \
+    reader = c in ("state", "check", "waves", "lint", "context", "tryit", "verify", "rebuild", "milestone", "plans") \
+        or (c == "phase" and a.sub == "list") or (c == "iter" and a.sub in ("list", "count")) \
         or (c == "cfg" and not a.value) or (c == "quick" and not a.slug)
     with (nullcontext() if reader else locked(pl)):
         if c == "state": return cmd_state(pl)
@@ -3229,41 +2574,28 @@ def main(argv):
         if c == "defer": return state_append(pl, "Deferred", "- %s — %s" % (date.today().isoformat(), free_text("defer", a.text)))
         if c == "check": return cmd_check(pl)
         if c == "rebuild": sys.exit(cmd_rebuild(pl))
-        if c == "tune": sys.exit(cmd_tune(pl, a))      # a reader above: it holds the lock only around its own .planning/ writes
         if c == "cfg": return cmd_cfg(pl, a)
         if c == "quick": return cmd_quick(pl, a)
-        if c == "protect": return cmd_protect(pl, a)
-        if c == "red": return cmd_red(pl, a.plan)
         if c == "phase":
             if a.sub == "list": return cmd_phase_list(pl)
-            if a.sub == "retire": return cmd_phase_retire(pl, a.phase, " ".join(a.reason))
             p = find(pl, getattr(a, "phase", None))
             if a.sub == "dir": return print(make_dir(pl, p).resolve())
             if a.sub == "start": return cmd_phase_start(pl, p, a.mode)
             if a.sub == "advance": return cmd_phase_advance(pl, p)
             if a.sub == "skip": return cmd_phase_skip(pl, p, " ".join(a.reason))
-        if c == "fix":
-            if a.sub == "start": return cmd_fix_start(pl, a.phase, " ".join(a.symptom), a.check, a.files, a.reviewed)
-            if a.sub == "check": return cmd_fix_check(pl, a.check, a.why)
-            if a.sub == "abandon": return cmd_fix_abandon(pl, " ".join(a.why))
-            return cmd_fix_done(pl, a.cause, a.family, a.files)
         if c == "iter":
             p = find(pl, a.phase)
             if a.sub == "start": make_dir(pl, p); return print(iter_start(p))
-            if a.sub == "log": make_dir(pl, p); return iter_log(p, " ".join(a.text))
+            if a.sub == "log": make_dir(pl, p); return iter_log(p, " ".join(a.text) + (" | cause: " + a.cause if a.cause else ""))
             if a.sub == "list": return print("\n".join(iter_lines(p)))
             if a.sub == "count": return print(len(iter_lines(p)))
         if c == "milestone": sys.exit(cmd_milestone_close(pl, " ".join(a.name)))
-        if c == "verify-record":
-            if a.full and a.phase: ap.error("--full and --phase are two meanings: pick one")
-            return cmd_verify_record(pl, None if a.full else find(pl, a.phase), a.key, a.result, " ".join(a.note), a.full)
         if c == "verify" and a.full:
             if a.phase or a.plans: ap.error("--full is the whole suite: it takes no phase and no --plans")
             sys.exit(cmd_verify_full(pl)[0])
         p = find(pl, a.phase)
-        if c == "plans": return cmd_plans_supersede(pl, p, a.supersede, " ".join(a.why)) if a.supersede else cmd_plans(pl, p)
+        if c == "plans": return cmd_plans(pl, p)
         if c == "waves": return print(json.dumps(waves(plans_of(p))))
-        if c == "conflicts": return cmd_conflicts(pl, p)
         if c == "lint": return cmd_lint(pl, p)
         if c == "context": return cmd_context(pl, p)
         if c == "tryit": return cmd_tryit(pl, p)

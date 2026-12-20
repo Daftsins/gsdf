@@ -1,28 +1,21 @@
 ## GSDF
 
-Planning state lives in `.planning/`, in GSDF 2.0's strict format. Read it with the CLI, not by
-opening files: `gsdf` on PATH, or `.claude/bin/gsdf` if PATH has none (`gsdf --version` says which).
-`gsdf next` names the next step; `gsdf state`, `gsdf phase list`, `gsdf tryit N` say where things
-stand. If `gsdf next` says `migrate`, run `gsdf migrate`, show the user the dry run, and on their
-OK run `gsdf migrate --apply`.
+Planning lives in `.planning/`. Read it with the `gsdf` CLI (`gsdf next`, `gsdf state`,
+`gsdf tryit N`), not by opening its files. If `gsdf next` says `migrate`, show the user
+`gsdf migrate`'s dry run and apply it on their OK.
 
-Every change follows the rules `gsdf rules` prints: find the mechanism before changing code, start
-a fix from a check that fails, fix the whole family, never loosen a check to pass, no constant
-without a source, no special case for one host, rate or file.
+Every change follows `gsdf rules`: find the cause before changing code, fix it where it starts
+and wherever the same cause lives, never loosen a check to pass, no constant without a source, no
+special case for one host, rate or file.
 
-After `/gsdf:execute` the session is in **iterate mode**: edit directly, no plans, no subagents,
-no commits. Log each accepted change with `gsdf iter log N "<want> → <did> [files]"`. Something
-broken goes through the fix gate (`gsdf fix start` … `gsdf fix done`, see `/gsdf:iterate`). Rules
-the user states ("always…", "from now on…") go to `gsdf note "DECISION: …"`.
+After `/gsdf:execute` the session is in iterate mode for that phase (`/gsdf:iterate` has the
+details): edit directly, check with the tests nearest the change, `gsdf rebuild` before every "try
+it", log each accepted change with `gsdf iter log N "<want> → <did>"` (a fix adds
+`--cause "<the mechanism>"`). No commits until approve. Rules the user states ("always…") go to
+`gsdf note "<rule>"`. "approved" runs `/gsdf:approve`.
 
-**Before telling the user to try anything, run `gsdf rebuild`**: it builds and installs. Never
-hand the user a command to run first. With `gsdf cfg plain_language` on, talk in everyday (or
-audio) words, and every question comes with a researched recommended answer. UI work with no
-named style follows the `gsdf-style` skill.
+With `gsdf cfg plain_language` on, talk in everyday (or audio) words. UI work with no named style
+follows the `gsdf-style` skill.
 
-**"approved" runs `/gsdf:approve`**: verify, root-cause review, advance, then ONE commit for the
-phase in the user's voice: lowercase, plain words, what changed for a person, no prefix, no
-Claude/AI or co-author line.
-
-**When gsdf misbehaves:** `gsdf bug "<command, expected, got>" --class <class>` and carry on.
-Never rename, symlink or hand-edit `.planning/` structure to get around it.
+When gsdf misbehaves: `gsdf bug "<what you ran, expected, got>"` and carry on; never hand-edit
+`.planning/` structure to get around it.
