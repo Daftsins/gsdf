@@ -14,6 +14,9 @@ P3. **Real-time safety:** no allocation, lock, file or network I/O on the audio 
 P4. **A shared module's sound changes only on purpose.** A change in shared code reaches every
     plugin; its reference render must pass, or be re-recorded with the owner's OK.
 P5. **Host quirks live in the shared code**, never in one plugin.
-P6. **SDK first.** Before building anything, follow the `gsdf-sdk` skill's "Use what the SDK
+P6. **Numbers worth tuning by ear go in the `kTuning` table**, not loose in the code: each row is a
+    `tune · <name>` control in the tuning build, so the owner can move it while playing. A new plugin
+    (`gsdf kit new`) starts with the table; a plan that adds a by-ear number adds a row.
+P7. **SDK first.** Before building anything, follow the `gsdf-sdk` skill's "Use what the SDK
     already does": search the SDK, build only what it lacks; a general missing piece goes into the
     SDK, not the plugin.

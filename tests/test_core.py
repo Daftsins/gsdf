@@ -408,6 +408,19 @@ class Limits(unittest.TestCase):
         finally:
             for pid in self.alive([int(x) for x in (t.root / "pids").read_text().split()] if (t.root / "pids").exists() else []): os.kill(pid, signal.SIGKILL)
             t.cleanup()
+    def test_release_is_its_own_command(self):
+        """A plugin's rebuild installs the tuning build while a phase is open; approve installs the release
+        with `gsdf rebuild --release`, which runs `release` and never `rebuild`."""
+        t = self.tree({"rebuild": "echo tune > which", "release": "echo release > which"})
+        try:
+            code, out = t.cli("rebuild", "--release"); self.assertEqual(code, 0, out)
+            self.assertEqual((t.root / "which").read_text().strip(), "release")
+            code, out = t.cli("rebuild"); self.assertEqual(code, 0, out)
+            self.assertEqual((t.root / "which").read_text().strip(), "tune")
+            g.save_config(t.pl, {"verify": {}, "rebuild": "true"})
+            code, out = t.cli("rebuild", "--release"); self.assertEqual(code, 0, out)
+            self.assertIn("no separate release build", out, "without `release`, the rebuild is the release")
+        finally: t.cleanup()
     def test_grandchild_through_a_nested_shell(self):
         self.named(*self.run_case("""bash -c 'bash -c "%s; echo done"'""" % self.UNIT))
     def test_child_ignoring_sigterm(self):

@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.0.1"
+VERSION = "3.1.0"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -137,6 +137,7 @@ SETTINGS = [
     # minute. The 2x covers a Mac half as fast; the per-test TIMEOUTs of plan 02-02 catch a hang inside a step far sooner.
     ("verify_timeout", "int", 540, "seconds before one verify step is killed"),
     ("rebuild", "str", "", "rebuilds AND installs the product; runs before every 'try it'"),
+    ("release", "str", "", "plugins: builds AND installs the release when `rebuild` installs the tuning build; approve runs it"),
 ]
 SET = {k: (t, d, h) for k, t, d, h in SETTINGS}
 def setting(pl, k):
@@ -1114,8 +1115,10 @@ def cmd_state(pl):
         s = section(t, h)
         if s: print("\n## %s\n%s" % (h, tail(s, 8)))
 
-def cmd_rebuild(pl):
-    c = setting(pl, "rebuild")
+def cmd_rebuild(pl, release=False):
+    key = "release" if release and setting(pl, "release") else "rebuild"
+    if release and key == "rebuild": print("no separate release build (`release` is unset): the rebuild is the release")
+    c = setting(pl, key)
     if not c: raise GsdfError('nothing to rebuild with. Set it: gsdf cfg rebuild "<command that builds and installs>"')
     warn_cloud(pl.parent)
     code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", REBUILD_TIMEOUT, keep=True)
@@ -1194,7 +1197,7 @@ def cmd_cfg(pl, a):
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
-            sh = ("set" if v else "(none)") if k == "rebuild" else ("on" if v is True else "off" if v is False else str(v))
+            sh = ("set" if v else "(none)") if k in ("rebuild", "release") else ("on" if v is True else "off" if v is False else str(v))
             print("%-20s %-8s %s" % (k, sh, h))
         print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
         print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
@@ -2502,7 +2505,7 @@ def build_parser():
     iss.add_parser("list").add_argument("phase", nargs="?")
     iss.add_parser("count").add_argument("phase", nargs="?")
     q = add("quick", "list quick tasks, or start one: gsdf quick <words…>"); q.add_argument("slug", nargs="*", default=None)
-    add("rebuild", "rebuild and install the product; quiet unless it fails")
+    add("rebuild", "rebuild and install the product; quiet unless it fails").add_argument("--release", action="store_true", help="the release build (plugins: no tuning controls)")
     c = add("cfg", "how GSDF behaves here; with a value, writes config.json"); c.add_argument("key", nargs="?"); c.add_argument("value", nargs=argparse.REMAINDER)   # a command's own --flags are part of the value
     add("rules", "the rules every change must follow (universal + this project's preset)")
     i = add("init", "scaffold .planning/ here"); i.add_argument("name"); i.add_argument("--preset", default="generic")
@@ -2577,7 +2580,7 @@ def main(argv):
         if c == "note": return state_append(pl, "Decisions", "- %s — %s" % (date.today().isoformat(), free_text("note", a.text)))
         if c == "defer": return state_append(pl, "Deferred", "- %s — %s" % (date.today().isoformat(), free_text("defer", a.text)))
         if c == "check": return cmd_check(pl)
-        if c == "rebuild": sys.exit(cmd_rebuild(pl))
+        if c == "rebuild": sys.exit(cmd_rebuild(pl, a.release))
         if c == "cfg": return cmd_cfg(pl, a)
         if c == "quick": return cmd_quick(pl, a)
         if c == "phase":

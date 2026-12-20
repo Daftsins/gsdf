@@ -35,6 +35,7 @@ gsdf phase start N iterate
 gsdf tryit N
 ```
 
+A plugin: say which `tune · <name>` controls the build has and what each changes, in sound words.
 A mockup phase: open each mockup in the browser, named A, B, C. A UI with a dev server: start it in
 the background and open it. Then print the `tryit` output and one line: "Iterate mode. Tell me what
 to change. Say **approved** when it's right." From here follow `/gsdf:iterate`.

@@ -21,8 +21,10 @@ Edit directly. No plans, no agents, no commits: the tree builds up until approve
 - **Log each accepted change:** `gsdf iter log N "<what they wanted> → <what you did> [files]"`. A
   change is accepted when the user says so or moves on.
 - **Rules the user states** ("always…", "from now on…"): `gsdf note "<the rule>"`.
-- **Plugins, by ear:** "make it warmer", "release longer" → change the value in the `kTuning`
-  table (`// set by ear, <date>`), rebuild, they listen.
+- **Plugins, tuning by hand:** the installed build has a `tune · <name>` control per `kTuning` row.
+  Tell the user which ones to try for what they're after. "Keep them": copy the rows from
+  `tuning/kept.txt` into the table with `// set by ear, <date>`. "Warmer", "release longer": change
+  the row yourself, rebuild, they listen.
 
 ## Something broken
 

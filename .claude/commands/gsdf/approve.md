@@ -18,6 +18,11 @@ for patches that hide a cause. For each finding: fix it if it's clearly right (l
 `gsdf iter log … --cause`) or, if it's a judgement call, put it to the user with your
 recommendation. Then run step 1 again. "No findings." is a fine answer.
 
+**Plugins:** if `tuning/kept.txt` changed during the phase and its values aren't in the `kTuning` table
+yet, ask once whether to keep them (recommended when the user tuned by hand); keep = copy the rows in,
+marked `// set by ear, <date>`, and run step 1 again. Then `gsdf rebuild --release` installs the
+release build, which has no tuning controls.
+
 **3. Advance.** `gsdf phase advance N`.
 
 **4. Commit once.** Look first: `git status --porcelain`. Build output or dependencies in the list

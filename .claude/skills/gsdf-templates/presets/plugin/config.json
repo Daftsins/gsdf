@@ -1,9 +1,10 @@
 {
   "ui_first": true,
-  "rebuild": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release && gsdf kit install",
+  "rebuild": "{ [ -d build-tune ] || cmake -B build-tune -DCMAKE_BUILD_TYPE=Release -DGSDF_TUNING_CONTROLS=ON; } && cmake --build build-tune --config Release && gsdf kit install --build build-tune",
   "verify": {
     "build": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release",
     "test": "ctest --test-dir build -C Release --output-on-failure",
     "validate": "gsdf kit validate"
-  }
+  },
+  "release": "{ [ -d build ] || cmake -B build -DCMAKE_BUILD_TYPE=Release; } && cmake --build build --config Release && gsdf kit install"
 }
