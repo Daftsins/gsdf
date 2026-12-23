@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.2.0"
+VERSION = "3.2.1"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -130,7 +130,6 @@ SETTINGS = [
     ("ui_first", "bool", True, "a project with a UI starts with a mockup phase"),
     ("ui_style", "str", "gsdf", "UI look when the project names none (gsdf = GSDF Style Guide)"),
     ("research", "auto|always|never", "auto", "when the planner researches before planning"),
-    ("executor_model", "opus|sonnet|inherit", "opus", "model for executor agents (opus: faster to a finished plan in measured runs)"),
     ("review", "bool", True, "approve has a fresh-eyes reviewer check every fix removes its cause"),
     # 540 = 2 x 267 s (the slowest step, `sdk`: bash tests/test_sdk.sh from a moved-aside build dir, measured 2026-12-10 on a
     # Mac16,8; the others: plugins 121 s fresh build, test 65 s, validate 44 s, kit 33 s, leaks_changed <1 s) = 534 s, up to the next
@@ -1647,15 +1646,11 @@ def cmd_update_bg(probe=False):
     tags = remote_tags(); rv = remote_version(tags[0][1] if tags else BRANCH)
     if rv: write(UPDATE_CACHE, json.dumps({"latest": rv, "checked": datetime.now().isoformat(timespec="seconds")}) + "\n")
     return 0
-def ctx_bar(remaining):
-    try: rem = float(remaining)
+def ctx_bar(used):
+    """Claude Code's own number, unscaled: since 2.1.336 it is already the share of the auto-compact window
+    (code.claude.com/docs/en/statusline, context window fields)."""
+    try: used = max(0, min(100, round(float(used))))
     except (TypeError, ValueError): return ""
-    buf = 16.5
-    try:
-        acw = int(os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") or 0)
-        if acw > 0: buf = min(100.0, max(0.0, (1 - acw / 1_000_000) * 100))
-    except ValueError: pass
-    used = max(0, min(100, round(100 - max(0.0, (rem - buf) / (100 - buf) * 100))))
     col = "32" if used < 50 else "33" if used < 65 else "38;5;208" if used < 80 else "5;31"
     return " \x1b[%sm%s%s %d%%\x1b[0m" % (col, "💀 " if used >= 80 else "", "█" * (used // 10) + "░" * (10 - used // 10), used)
 def cmd_statusline():
@@ -1672,13 +1667,13 @@ def cmd_statusline():
             v, p, _ = route(pl)
             if p: seg.append("\x1b[2mphase %s %s%s\x1b[0m" % (p.id, v, " · auto" if setting(pl, "auto") else ""))
     except Exception: pass
-    rem = (data.get("context_window") or {}).get("remaining_percentage")
+    ctx = data.get("context_window") or {}; rem = ctx.get("remaining_percentage")
     sid = str(data.get("session_id") or "")
     if rem is not None and sid and not re.search(r"[/\\]|\.\.", sid):
         try: Path(tempfile.gettempdir(), "claude-ctx-%s.json" % sid).write_text(json.dumps(
                 {"session_id": sid, "remaining_percentage": rem, "used_pct": round(100 - float(rem)), "timestamp": int(datetime.now().timestamp())}))
         except Exception: pass
-    seg.append("\x1b[2m%s\x1b[0m%s" % (d.name, ctx_bar(rem)))
+    seg.append("\x1b[2m%s\x1b[0m%s" % (d.name, ctx_bar(ctx.get("used_percentage"))))
     print(" │ ".join(seg))
 
 BUGLOG = Path(os.environ.get("GSDF_BUGLOG", Path.home() / ".claude" / "gsdf-bugs.jsonl"))

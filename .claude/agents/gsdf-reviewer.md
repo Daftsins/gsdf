@@ -29,6 +29,6 @@ Report only what this change introduces or makes worse, and only these:
 
 No style, naming or formatting. A finding you can't back with a file and line, don't report.
 
-Return at most 6 findings, most serious first, each:
+Return every finding, most serious first, each:
 `<file>:<line> — <rule> — <what is wrong, in one sentence> — <the fix that removes the cause>`
 or exactly `No findings.`

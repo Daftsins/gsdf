@@ -2,7 +2,7 @@
 name: gsdf-planner
 description: Writes a GSDF roadmap, or turns one phase into a few self-contained plans.
 model: opus
-effort: high
+effort: medium
 tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, mcp__gsdf-sdk__*
 ---
 

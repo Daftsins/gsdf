@@ -672,8 +672,19 @@ class Commands(unittest.TestCase):
             self.assertEqual(c["preset"], "website"); self.assertEqual(c["rebuild"], "make install", "a preset never overwrites what is set")
             self.assertEqual(t.cli("cfg", "preset")[1].strip(), "website")
             code, out = t.cli("cfg", "preset", "nonsense"); self.assertNotEqual(code, 0); self.assertIn("website", out)
-            self.assertEqual(t.cli("cfg", "executor_model")[1].strip(), "opus")
         finally: t.cleanup()
+
+    def test_statusline_shows_claude_codes_own_context_number(self):
+        def shown(ctx, **env):
+            r = subprocess.run([sys.executable, str(BIN), "statusline"], input=json.dumps({"context_window": ctx}),
+                               capture_output=True, text=True, timeout=20, env={**os.environ, **env})
+            m = re.search(r"(\d+)%", r.stdout); return int(m.group(1)) if m else None
+        # 77: a real Opus 5.6 session, 308K tokens of its 400K auto-compact window (shown as 92 before)
+        for used in (0, 34, 77, 100):
+            self.assertEqual(shown({"used_percentage": used, "remaining_percentage": 100 - used}), used)
+        self.assertEqual(shown({"used_percentage": 34, "remaining_percentage": 66}, CLAUDE_CODE_AUTO_COMPACT_WINDOW="400000"), 34,
+                         "the window is already in the number, never applied twice")
+        self.assertIsNone(shown({"used_percentage": None, "remaining_percentage": None}), "no number yet, no bar")
 
     def test_free_text_commands_do_not_swallow_subcommands(self):
         t = Tree(order=["01"])

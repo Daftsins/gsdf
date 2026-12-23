@@ -119,6 +119,7 @@ class Docs(unittest.TestCase):
         fm = ex.split("---")[1]
         self.assertRegex(fm, r"(?m)^model: opus$")
         self.assertRegex(fm, r"(?m)^tools: ")
+        for f in AGENTS: self.assertRegex(f.read_text().split("---")[1], r"(?m)^effort: medium$", f.name)
         rv = (CL / "agents" / "gsdf-reviewer.md").read_text().split("---")[1]
         tools = re.search(r"(?m)^tools: (.*)$", rv).group(1)
         self.assertNotRegex(tools, r"\b(Write|Edit)\b", "the reviewer reads, it never edits")
