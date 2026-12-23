@@ -5,7 +5,8 @@ status: complete
 ---
 # Summary {{PHASE}}-{{PLAN}}
 
-`status:` is complete, partial or blocked.
+`status:` is complete, partial, blocked or superseded (a decision replaced this plan before it was
+built: say which decision and which plan replaces it; its checks no longer run).
 
 ## Delivered
 What now exists, one line of evidence each (the command and the line that decided it).

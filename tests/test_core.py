@@ -423,6 +423,22 @@ class Limits(unittest.TestCase):
         finally: t.cleanup()
     def test_grandchild_through_a_nested_shell(self):
         self.named(*self.run_case("""bash -c 'bash -c "%s; echo done"'""" % self.UNIT))
+    # Report #5f2d: Playwright starts its web server in a session of its own, so a signal to the step's group missed it.
+    OWN_SESSION = """%s -c "import subprocess,time; subprocess.Popen(['sh','unit.sh'], start_new_session=True); time.sleep(30)" """ % shlex.quote(sys.executable)
+    def test_child_in_a_session_of_its_own(self):
+        self.named(*self.run_case(self.OWN_SESSION))
+    def test_child_in_a_session_of_its_own_when_gsdf_is_stopped(self):
+        t = self.tree({"verify": {"unit": self.OWN_SESSION}, "verify_timeout": 60})
+        try:
+            gs = subprocess.Popen([sys.executable, str(BIN), "verify", "01"], cwd=t.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  env=dict(os.environ, GSDF_BUGLOG=str(t.root / "bugs.jsonl")))
+            for _ in range(100):
+                if (t.root / "pids").exists() and (t.root / "pids").read_text().strip(): break
+                time.sleep(0.05)
+            gs.send_signal(signal.SIGINT); gs.wait(timeout=g.STOP_GRACE_S + self.SPAWN_SLACK_S)
+            pids, left = self.leftovers((t.root,))
+            self.assertTrue(pids, "the unit never started"); self.assertEqual(left, [])
+        finally: t.cleanup()
     def test_child_ignoring_sigterm(self):
         self.named(*self.run_case('trap "" TERM; %s; echo done' % self.UNIT, ignores_term=True))
     def test_plan_check_under_verify_plans(self):
@@ -686,6 +702,14 @@ class Commands(unittest.TestCase):
                          "the window is already in the number, never applied twice")
         self.assertIsNone(shown({"used_percentage": None, "remaining_percentage": None}), "no number yet, no bar")
 
+    def test_a_superseded_plans_checks_are_skipped_out_loud(self):      # report #bb2d
+        t = Tree(order=["01"])
+        try:
+            t.plan("01"); t.summary("01", status="superseded"); t.plan("01", "02", body=PLAN.format(ph="01", pp="02", deps="[]").replace("test -f src/01_02.txt", "true")); t.summary("01", "02")
+            code, out = t.cli("verify", "01", "--plans"); self.assertEqual(code, 0, out)
+            self.assertIn("SKIP plan 01: superseded", out); self.assertIn("PASS plan 02", out)
+        finally: t.cleanup()
+
     def test_free_text_commands_do_not_swallow_subcommands(self):
         t = Tree(order=["01"])
         try:
@@ -861,6 +885,27 @@ class Migrate(unittest.TestCase):
             for left in ("<automated>", "<human-check>", "&amp;"): self.assertNotIn(left, text)
             self.assertIn("nothing to migrate", t.cli("migrate")[1], "idempotent")
         finally: t.cleanup()
+
+    def test_an_open_phase_is_not_history_because_an_older_milestone_reused_its_number(self):
+        # Report #9822 (moss, 2026-12-19): open phases 11-13 were archived, older milestones had finished 11-13 of their own.
+        t = Tree(order=[])
+        try:
+            for d in ("v2.0/11-juice", "v2.1/11-push", "v2.0/12-light", "v2.0/09-menus"): (t.pl / "milestones" / d).mkdir(parents=True)
+            g.write(t.pl / "ROADMAP.md", "# Roadmap\n\n- [x] **Phase 9: Menus**\n- [ ] **Phase 11: The first packs**\n\n### Phase 9: Menus\n**Goal:** g\n\n"
+                    "### Phase 11: The first packs\n**Goal:** g\n\n### Phase 12: The proof\n**Goal:** in no checklist, and not the archived 12\n")
+            code, out = t.cli("migrate", "--apply"); self.assertEqual(code, 0, out)
+            self.assertEqual([str(p.id) for p in g.phases(t.pl)], ["11", "12"], "open work stays, the finished 09 goes")
+            self.assertIn("**Goal:** in no checklist", (t.pl / "ROADMAP.md").read_text(), "with its text, not a bare heading")
+            self.assertIn("nothing to migrate", t.cli("migrate")[1])
+        finally: t.cleanup()
+
+    def test_the_removed_protect_step_leaves_old_plan_checks(self):
+        # Report #64fa: 3.0 removed `gsdf protect`; plans written under 2.x still chain it into their checks.
+        for old, new in (("ctest -R a && gsdf protect status | grep -q 'protected files unchanged' && git diff --quiet", "ctest -R a && git diff --quiet"),
+                         ("ctest -R a && gsdf protect status", "ctest -R a"), ("gsdf protect status && ctest -R a", "ctest -R a")):
+            self.assertEqual(g.legacy_verify_clean("<verify>%s</verify>" % old), "<verify>%s</verify>" % new)
+        prose = "<action>run gsdf protect status && go</action>"
+        self.assertEqual(g.legacy_verify_clean(prose), prose)
 
     def test_1x_project_becomes_clean(self):
         t = Tree(order=[])

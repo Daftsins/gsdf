@@ -21,6 +21,9 @@ Edit directly. No plans, no agents, no commits: the tree builds up until approve
 - **Log each accepted change:** `gsdf iter log N "<what they wanted> → <what you did> [files]"`. A
   change is accepted when the user says so or moves on.
 - **Rules the user states** ("always…", "from now on…"): `gsdf note "<the rule>"`.
+- **A decision that changes a requirement or success criterion:** edit its wording in REQUIREMENTS.md or
+  ROADMAP.md (keep ids and headings), then `gsdf check`. One that replaces a whole plan: that plan's SUMMARY gets
+  `status: superseded`, naming the decision and the plan that replaces it.
 - **Plugins, tuning by hand:** the installed build has a `tune · <name>` control per `kTuning` row, in the
   plugin window's tuning panel beside its live readouts.
   Tell the user which ones to try for what they're after. "Keep them": copy the rows from

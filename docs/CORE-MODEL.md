@@ -55,7 +55,7 @@ never read from it (approve ticks a human-facing `Status: done` line for readers
 | `planned` | plans exist, no summaries |
 
 Summary `status` ∈ {complete, partial, blocked, superseded}; anything else is a lint error.
-A plan whose summary is `superseded` (written by 2.x) is ignored by state, waves, verify and lint.
+A plan whose summary is `superseded` (an owner decision replaced it) is ignored by state, waves, verify and lint.
 
 ## 5. Routing (owner: `route`) — `gsdf next`
 
@@ -94,7 +94,7 @@ moves the pointer to the next open phase in ROADMAP order, mode idle), `gsdf pha
 `config.verify` is an ordered map; every key is accounted for, in order:
 - string or `{"run": "..."}` → shell, cwd = project root, stdin /dev/null, one time limit per step:
   `verify_timeout` (`gsdf cfg verify_timeout`; its default is measured from the slowest step). Over
-  the limit the whole process group gets SIGTERM, then SIGKILL after 10 s, and the step FAILs as
+  the limit the whole process group, and any group its children started, gets SIGTERM, then SIGKILL after 10 s, and the step FAILs as
   stopped. Output: `PASS <key> (Ns)` or `FAIL <key> (exit N)` + error lines + last 30 lines; full
   output in `logs/verify-<key>.log`.
 - `{"agent": "<what to check>"}` → listed as `AGENT <key>`: Claude performs it (editor, MCP, a

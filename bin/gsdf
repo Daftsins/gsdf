@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.2.1"
+VERSION = "3.2.2"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -533,15 +533,20 @@ def cmd_plans(pl, p):
                        "tasks": len(x.tasks), "errors": x.errors} for x in plans_of(p)], indent=2))
 
 LEGACY_ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'"), ("&amp;", "&"))   # &amp; last
+_PROTECT = r"gsdf protect status(?:[ \t]*\|[ \t]*grep(?:[ \t]+-\w+)*[ \t]+(?:'[^']*'|\"[^\"]*\"))?"
+PROTECT_STEP = re.compile(r"\s*&&\s*%s(?=\s*(?:&&|$|<))|%s\s*&&\s*" % (_PROTECT, _PROTECT))
 def legacy_verify_clean(text):
     """A 1.x plan's <verify> blocks as 2.0 checks: each <automated>cmd</automated> becomes its own <verify>, each
     <human-check>what</human-check> a <verify kind="agent">, and 1.x's XML-escaped entities are decoded (2.0 plans
-    write a plain && in a check). Text outside <verify> blocks is untouched; a clean plan comes back unchanged."""
+    write a plain && in a check). 2.x's `gsdf protect status` step comes out of a chain: 3.0 removed the command and
+    the approve reviewer looks for moved gates instead. Text outside <verify> blocks is untouched; a clean plan comes
+    back unchanged."""
     def unesc(c):
         for a, b in LEGACY_ENTITIES: c = c.replace(a, b)
         return c
     def rep(m):
-        attrs, inner = m.group(1) or "", m.group(2)
+        attrs, inner = m.group(1) or "", PROTECT_STEP.sub("", m.group(2))
+        if inner != m.group(2): return rep(re.match(r"<verify(\s[^>]*)?>(.*?)</verify>", "<verify%s>%s</verify>" % (attrs, inner), re.S))
         if not re.search(r"<automated>|<human-check>|&(amp|lt|gt|quot|#39);", inner): return m.group(0)
         cmds = re.findall(r"<automated>(.*?)</automated>", inner, re.S)
         checks = re.findall(r"<human-check>(.*?)</human-check>", inner, re.S)
@@ -793,18 +798,38 @@ def _group_alive(pgid):
     except ProcessLookupError: return False
     except PermissionError: return True
 
-def _stop_groups(procs):
+PS_TREE = ["ps", "-axo", "pid=,ppid=,pgid="]
+def _escaped_groups(roots):
+    """Groups led off by descendants of `roots` (a test runner starts its web server in a session of its own, which a
+    signal to the step's group never reaches). Read while the parents still live: an orphan's parent link is gone."""
+    kids, group = {}, {}
+    try: listing = run_limited(PS_TREE, TOOL_QUERY_TIMEOUT)[1]
+    except OSError: return []
+    for ln in listing.splitlines():
+        f = ln.split()
+        if len(f) == 3 and all(x.isdigit() for x in f):
+            pid, ppid, pg = map(int, f); kids.setdefault(ppid, []).append(pid); group[pid] = pg
+    todo, seen = list(roots), set(roots)
+    while todo:
+        new = [k for k in kids.get(todo.pop(), []) if k not in seen]; seen.update(new); todo += new
+    return sorted({group[p] for p in seen if p in group} - set(roots) - {os.getpgrp()})
+
+def _stop_groups(procs, escaped=()):
     """SIGTERM every group, wait up to STOP_GRACE_S for them to empty, then SIGKILL what is left.
-    `procs` maps pgid -> its leader's Popen; a leader that has exited is reaped so the group can empty."""
-    for pg in procs:
+    `procs` maps pgid -> its leader's Popen; a leader that has exited is reaped so the group can empty.
+    `escaped`: groups their children started (_escaped_groups)."""
+    for pg in [*procs, *escaped]:
         try: os.killpg(pg, signal.SIGTERM)
         except (ProcessLookupError, PermissionError): pass
     end = time.monotonic() + STOP_GRACE_S
     while time.monotonic() < end:
         for pg, pr in procs.items():
             pr.poll()
-        if not any(_group_alive(pg) for pg in procs): break
+        if not any(_group_alive(pg) for pg in [*procs, *escaped]): break
         time.sleep(0.02)
+    for pg in escaped:
+        try: os.killpg(pg, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
     for pg, pr in procs.items():
         try: os.killpg(pg, signal.SIGKILL)
         except (ProcessLookupError, PermissionError): pass
@@ -814,7 +839,7 @@ def _stop_groups(procs):
 def _on_stop_signal(signum, frame):
     """gsdf itself is stopped: stop what it started first (children live in their own groups, so
     the terminal's or a parent's signal never reached them), then die of the same signal."""
-    _stop_groups(dict(_LIVE))
+    live = dict(_LIVE); _stop_groups(live, _escaped_groups(live) if live else ())
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
 
@@ -827,7 +852,7 @@ def _install_handlers():
 
 def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, capture=True, merge=True, keep=False):
     """Run a command in its own process group with a time limit; returns (code, output, secs, stopped).
-    On the limit the whole group gets SIGTERM, then SIGKILL after STOP_GRACE_S; after a normal end the
+    On the limit the whole group, and any group its children started, gets SIGTERM, then SIGKILL after STOP_GRACE_S; after a normal end the
     group is cleared too, so nothing a check started keeps running. keep=True leaves what a command started after
     its normal end: a build that installs may start a server it means to keep (rebuild, the tuning build; a report of
     2026-12-11 had `php artisan serve` killed). Output is stdout+stderr (merge=False: stdout only). capture=False lets
@@ -846,7 +871,7 @@ def run_limited(args, timeout, *, shell=False, cwd=None, input=None, env=None, c
         try: data = proc.communicate(input.encode() if isinstance(input, str) else input, timeout=timeout)[0] or b""
         except subprocess.TimeoutExpired as e:
             stopped = True
-            _stop_groups({pgid: proc})
+            _stop_groups({pgid: proc}, () if args is PS_TREE else _escaped_groups([pgid]))
             try: data = proc.communicate(timeout=STOP_GRACE_S)[0] or b""     # bounded: an unbounded read is the bug
             except subprocess.TimeoutExpired as e2: data = e2.output or e.output or b""
         else:
@@ -971,7 +996,7 @@ def verify_plan_checks(pl, p, run, qualify=False):
     root = pl.parent; to = setting(pl, "verify_timeout")
     for x in plans_of(p):
         pid = "%s-%s" % (p.id, x.id) if qualify else x.id       # --full spans phases, so a plan is named phase-plan
-        if x.status == "superseded": continue
+        if x.status == "superseded": print("SKIP plan %s: superseded, its checks are not run" % pid); continue
         for k in x.tasks:
             for i, (kind, cmd) in enumerate(k.verifies):
                 if kind != "shell": print("AGENT plan %s: %s — performed by the executor, see its summary" % (pid, cmd[:80])); continue
@@ -1382,7 +1407,11 @@ def migrate_structure(pl):
         acts.append(("ROADMAP.md: only a checklist — add %d phase heading(s) for its current work" % len(seen),
                      lambda add=add: write(pl / "ROADMAP.md", read(pl / "ROADMAP.md").rstrip("\n") + add + "\n")))
         hid = hid | set(seen)
-    archived = {PhaseId(m.group(1)) for d in (pl / "milestones").rglob("*") if d.is_dir() and (m := LOOSE_DIR.match(d.name)) and try_pid(m.group(1))} if (pl / "milestones").is_dir() else set()
+    # Milestones reuse phase numbers, so an archived folder speaks for a heading only when the name matches too,
+    # and never against the checklist: a phase it lists as open is current work.
+    archived = [(PhaseId(m.group(1)), slug(m.group(2))) for d in (pl / "milestones").rglob("*") if d.is_dir() and (m := LOOSE_DIR.match(d.name)) and try_pid(m.group(1))] if (pl / "milestones").is_dir() else []
+    still_open = {p for p, d, _ in cl if not d}
+    def was_archived(p, name): return any(q == p and (slug(name).startswith(s) or s.startswith(slug(name))) for q, s in archived)
     def done_dir(p, d):
         fs = list(d.iterdir())
         return cdone.get(p) or any(re.search(r"^status:\s*approved", read(f), re.M) for f in fs if f.name.endswith("ITERATIONS.md")) \
@@ -1394,7 +1423,7 @@ def migrate_structure(pl):
         nxt = re.compile(r"^#{1,%d}[ \t]" % len(m.group(1)), re.M).search(rt, m.end())
         if nxt and nxt.start() < end: end = nxt.start()
         blk = rt[m.start():end]
-        if cdone.get(p) or p in archived or re.search(r"Status\*{0,2}:\s*(complete|done|approved)|✅|COMPLETE", blk[:400]):
+        if (p not in still_open and (cdone.get(p) or was_archived(p, m.group(3)))) or re.search(r"Status\*{0,2}:\s*(complete|done|approved)|✅|COMPLETE", blk[:400]):
             hist.append((p, blk))
     if hist:
         def move_hist(hist=hist):
@@ -1473,7 +1502,7 @@ def migrate_content(pl):
             # #7d8c, #8a92, #df2b: only plans without a SUMMARY were unwrapped).
             t = read(f); clean = legacy_verify_clean(t)
             if clean != t:
-                acts.append(("%s: 1.x verify leftovers (<automated>, <human-check>, escaped &amp;) to 2.0 checks" % f.name,
+                acts.append(("%s: old verify leftovers (<automated>, <human-check>, escaped &amp;, gsdf protect status) to current checks" % f.name,
                              lambda f=f, clean=clean: write(f, clean)))
         for f in sorted(d.glob("*-SUMMARY.md")):
             st = str(frontmatter(read(f))[0].get("status") or "")
@@ -2532,6 +2561,7 @@ def build_parser():
 def main(argv):
     if os.environ.get("GSDF_SELF_LIMIT"):          # a detached gsdf (spawn_detached) stops itself, and what it started
         _install_handlers(); signal.alarm(int(os.environ.pop("GSDF_SELF_LIMIT")))   # not inherited by what it starts
+    if argv[:1] == ["protect"]: die("gsdf protect was removed in 3.0 (the approve reviewer looks for moved gates). An old plan check still calls it: gsdf migrate takes it out")
     ap = build_parser()
     a = ap.parse_args(argv or ["next"])
     if a.version:
