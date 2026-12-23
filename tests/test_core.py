@@ -700,6 +700,8 @@ class Commands(unittest.TestCase):
             self.assertEqual(shown({"used_percentage": used, "remaining_percentage": 100 - used}), used)
         self.assertEqual(shown({"used_percentage": 34, "remaining_percentage": 66}, CLAUDE_CODE_AUTO_COMPACT_WINDOW="400000"), 34,
                          "the window is already in the number, never applied twice")
+        r = subprocess.run([sys.executable, str(BIN), "statusline"], input="{}", capture_output=True, text=True, timeout=20)
+        self.assertIn("gsdf " + g.VERSION, r.stdout)
         self.assertIsNone(shown({"used_percentage": None, "remaining_percentage": None}), "no number yet, no bar")
 
     def test_a_superseded_plans_checks_are_skipped_out_loud(self):      # report #bb2d

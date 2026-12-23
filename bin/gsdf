@@ -6,7 +6,7 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.2.2"
+VERSION = "3.2.3"
 import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
@@ -1685,7 +1685,7 @@ def ctx_bar(used):
 def cmd_statusline():
     try: data = json.loads(sys.stdin.read() or "{}")
     except Exception: data = {}
-    seg = []
+    seg = ["\x1b[2mgsdf %s\x1b[0m" % VERSION]
     latest = update_cache().get("latest")
     if latest and vtuple(latest) > vtuple(VERSION): seg.append("\x1b[33m⬆ /gsdf:update\x1b[0m")
     seg.append("\x1b[2m%s\x1b[0m" % re.sub(r"^Claude\s+", "", ((data.get("model") or {}).get("display_name") or "Claude")))
