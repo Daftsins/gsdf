@@ -59,7 +59,14 @@ gsdf kit tools        (re)download validators       gsdf kit install     copy th
 
 **Tuned by ear, by hand.** The numbers worth tuning sit in one `kTuning` table in `plugin.cpp`.
 You listen and say what you hear ("the release is too short"); Claude changes the value, marks it
-`set by ear, <date>`, rebuilds, and you listen again. A private core (your own DSP, look or
+`set by ear, <date>`, rebuilds, and you listen again.
+
+**Or tuned in its own text.** A plugin's sound may be written in [Tell](https://github.com/Daftsins/tell), a
+small language in plain words, so you can change it while it plays. With `gsdf cfg tune src/sound.tell` GSDF
+stops when the plugin is ready to tune, asks before it changes a line of yours, and makes the release only
+after your yes to that text (`gsdf tune`).
+
+A private core (your own DSP, look or
 licensing) is optional and lives in its own repo (`gsdf core`).
 
 ## The rules (`gsdf rules`)
@@ -111,8 +118,9 @@ gsdf phase list      phases in roadmap order    gsdf iter log N      log a chang
 gsdf cfg             settings                   gsdf bug "<…>"       report a GSDF bug, carry on
 ```
 
-Every check has a time limit and stops everything it started. Three small hooks come with the
-install: a secret-file guard, the commit rules, and the next step printed when a session starts.
+Every check has a time limit and stops everything it started. A few small hooks come with
+the install: a secret-file guard, the commit rules, the lines you tuned by hand, and the next step printed when
+a session starts.
 
 ## Tests
 

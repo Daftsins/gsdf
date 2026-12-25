@@ -7,8 +7,8 @@ allowed-tools: [Bash, Read, Write, Edit, Glob, Grep, Agent, Monitor, AskUserQues
 Arguments: `$ARGUMENTS`
 
 **1. Start.** `gsdf next` should say `execute N` (or the user named N); if not, say where the
-phase stands and stop. Then `gsdf phase start N execute` and `gsdf lint N`. Lint failing means the
-plans can't be read: show it and say "`/gsdf:plan N` fixes the plans."
+phase stands and stop. Then `gsdf phase start N execute` and `gsdf lint N`. If lint
+fails, show it and say "`/gsdf:plan N` fixes the plans."
 
 **2. Build.** `gsdf plans N` lists the plans and their status; skip `complete` ones.
 - **One plan to build** (the normal case): build it yourself, in this session, the way the
@@ -18,13 +18,13 @@ plans can't be read: show it and say "`/gsdf:plan N` fixes the plans."
   message, each given only its PLAN.md path. Wait for the wave before the next. Record deferred
   items they report with `gsdf defer "<it>"`.
 
-A plan that comes back `blocked` or `partial`: fix it here, in this session (you have the context;
-a fresh agent doesn't), then set its SUMMARY's `status:` to `complete` with a line on what you did.
-Only if the plan itself is wrong (wrong approach, impossible task): stop and say "`/gsdf:plan N`
+A plan that comes back `blocked` or `partial`: fix it here, in this session (you have the context),
+then set its SUMMARY's `status:` to `complete` with a line on what you did.
+Only if the plan itself is wrong: stop and say "`/gsdf:plan N`
 re-plans it."
 
-**3. Check.** `gsdf verify N` runs the verify steps for what changed. A FAIL is yours to fix
-here, then run it again. An `AGENT` line is a check for you to do (editor, MCP, screenshot) or to
+**3. Check.** `gsdf verify N` runs the verify steps for what changed. A FAIL is yours to fix;
+then run it again. An `AGENT` line is a check for you to do (editor, MCP, screenshot) or to
 ask the user about; say what you saw.
 
 **4. Hand over.**
@@ -35,7 +35,9 @@ gsdf phase start N iterate
 gsdf tryit N
 ```
 
-A plugin: say which `tune · <name>` controls the build has and what each changes, in sound words.
+A plugin: say which `tune · <name>` controls the build has and what each changes, in sound words. With
+`gsdf cfg tune` set, hand over with the last line of `gsdf rebuild` instead; before any change to that
+file: `gsdf tune`.
 A mockup phase: open each mockup in the browser, named A, B, C. A UI with a dev server: start it in
-the background and open it. Then print the `tryit` output and one line: "Iterate mode. Tell me what
+the background and open it. Print the `tryit` output and one line: "Iterate mode. Tell me what
 to change. Say **approved** when it's right." From here follow `/gsdf:iterate`.

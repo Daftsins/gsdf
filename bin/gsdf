@@ -6,8 +6,8 @@ Three owners hold every rule that used to be guessed in several places:
   route()    - what happens next (one decision table)
   parse_plan - the only reader of PLAN.md text
 Tolerant reading of older layouts lives in `gsdf migrate` and nowhere else."""
-VERSION = "3.2.3"
-import argparse, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+VERSION = "3.3.0"
+import argparse, difflib, fcntl, fnmatch, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, date
 from pathlib import Path
@@ -124,7 +124,7 @@ def mstate(pl):
 def save_mstate(pl, s): write(pl / "state.json", json.dumps(s, indent=2) + "\n")
 
 SETTINGS = [
-    ("auto", "bool", True, "work on its own: discuss up front, stop only at the mockups, build the rest"),
+    ("auto", "bool", True, "work on its own: discuss up front, stop only at the mockups and when a plugin is ready to tune, build the rest"),
     ("plain_language", "bool", True, "explain in everyday (or audio) words; every technical question comes with a recommended answer"),
     ("phases_per_milestone", "int", 4, "how many phases a roadmap aims for"),
     ("ui_first", "bool", True, "a project with a UI starts with a mockup phase"),
@@ -137,6 +137,7 @@ SETTINGS = [
     ("verify_timeout", "int", 540, "seconds before one verify step is killed"),
     ("rebuild", "str", "", "rebuilds AND installs the product; runs before every 'try it'"),
     ("release", "str", "", "plugins: builds AND installs the release when `rebuild` installs the tuning build; approve runs it"),
+    ("tune", "str", "", "the file a person tunes by hand, like src/sound.tell: gsdf keeps their lines, and a release waits for their yes"),
 ]
 SET = {k: (t, d, h) for k, t, d, h in SETTINGS}
 def setting(pl, k):
@@ -1144,11 +1145,179 @@ def cmd_rebuild(pl, release=False):
     if release and key == "rebuild": print("no separate release build (`release` is unset): the rebuild is the release")
     c = setting(pl, key)
     if not c: raise GsdfError('nothing to rebuild with. Set it: gsdf cfg rebuild "<command that builds and installs>"')
+    tune = tune_file(pl); agreed = ""
+    if tune:
+        with locked(pl): st = tune_notice(pl)
+        if release:
+            why = tune_refusal(pl, st)
+            if why: print(why); return 1
+            agreed = st["yes"]
     warn_cloud(pl.parent)
     code, out, secs, stopped = run_quiet(c, pl.parent, pl / "logs" / "rebuild.log", REBUILD_TIMEOUT, keep=True)
     if code:
         print(fail_excerpt(out, 15)); print("rebuild FAILED (%s, %ds) — full log: .planning/logs/rebuild.log" % ("stopped at its %d s limit (REBUILD_TIMEOUT)" % REBUILD_TIMEOUT if stopped else "exit %d" % code, secs)); return 1
-    print("rebuilt and installed (%ds)" % secs); return 0
+    if agreed and tune_sha(tune) != agreed:
+        print("%s changed while the release was built, so the release may not be what they agreed to. Ask again, then: gsdf tune yes && gsdf rebuild --release" % setting(pl, "tune")); return 1
+    print("rebuilt and installed (%ds)" % secs)
+    if tune and not release and tune.is_file():
+        with locked(pl):
+            st = tune_state(pl); st.update(handed=now(), yes=""); save_tune(pl, st)
+        print("ready to tune: open the plugin in your DAW, change %s, save and listen. Say when you are happy." % setting(pl, "tune"))
+    return 0
+
+
+# =====================================================================================
+# The file a person tunes (`gsdf cfg tune`): which lines are theirs, and their yes to a text.
+# git can't tell: nothing is committed while a phase is open, so their change and Claude's are one.
+# =====================================================================================
+TUNE_STATE = "tune.json"
+def tune_file(pl):
+    v = setting(pl, "tune"); return pl.parent / v if v else None
+def tune_sha(f):
+    try: return hashlib.sha256(f.read_bytes()).hexdigest()
+    except OSError: return ""
+def tune_state(pl):
+    """seen: the text as last looked at (None: never) · theirs: their lines, stripped · handed: when it was
+    last ready to tune · yes: the sha256 of the text they agreed to · gone: their lines that went away while a
+    command of Claude's ran, each with how many times it stood there. Damaged is an error, never an empty record:
+    that would forget every line of theirs."""
+    p = pl / TUNE_STATE
+    try: st = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError) as e: bad = str(e)
+    else:
+        kinds = {"seen": (str, type(None)), "theirs": list, "handed": str, "yes": str, "gone": dict}
+        bad = "" if isinstance(st, dict) and all(isinstance(st[k], t) for k, t in kinds.items() if k in st) else "not what gsdf writes"
+    if bad: raise GsdfError(".planning/%s is damaged (%s). It says which lines of %s are the person's, so that file waits until it is put right: "
+                            "repair the JSON. If that can't be done, ask them first: deleting it forgets which lines are theirs" % (TUNE_STATE, bad, setting(pl, "tune")))
+    return {"seen": st.get("seen"), "theirs": st.get("theirs", []), "handed": st.get("handed", ""), "yes": st.get("yes", ""), "gone": st.get("gone", {})}
+def save_tune(pl, st): write(pl / TUNE_STATE, json.dumps(st, indent=2, ensure_ascii=False) + "\n")
+def bare(text): return [l.strip() for l in text.splitlines()]
+
+def tune_notice(pl):
+    """What differs between `seen` and the file now was done by the person: Claude's own edits pass the two
+    hooks, which set `seen`. A new line nobody can place (a script, a pull) counts as theirs too, which costs a
+    question. A line that went counts as taken out by them; only tune_shell_after can say otherwise. The first look
+    has nothing to compare with, so it claims nothing."""
+    st, f = tune_state(pl), tune_file(pl)
+    if not f or not f.is_file(): return st
+    text = read(f)
+    if text == st["seen"] and not st["gone"]: return st
+    lines = bare(text)
+    if st["seen"] is not None:
+        for op, _, _, a, b in difflib.SequenceMatcher(None, bare(st["seen"]), lines, autojunk=False).get_opcodes():
+            if op != "equal": st["theirs"] += [l for l in lines[a:b] if l and l not in st["theirs"]]
+    st["theirs"] = [l for l in st["theirs"] if l in lines]
+    tune_seen(st, text); save_tune(pl, st); return st
+
+def tune_seen(st, text):
+    """The text is looked at: a gone line that is back is theirs again."""
+    st["seen"] = text; lines = bare(text)
+    for l in [l for l, n in st["gone"].items() if lines.count(l) >= n]:
+        del st["gone"][l]
+        if l not in st["theirs"]: st["theirs"].append(l)
+
+# A shell command can change the file without an edit, so the text before it is kept until it is done and compared.
+# It is kept outside .planning/ and found by the call alone: a command may leave the session in another folder. One
+# that never ran (not permitted) is never compared, so what the person did since raises nothing.
+def tune_kept(d):
+    return Path(tempfile.gettempdir()) / ("gsdf-tune-%s.json" % hashlib.sha256(str(d.get("tool_use_id")).encode()).hexdigest()[:16])
+
+def tune_shell_before(d):
+    os.chdir(d.get("cwd") or os.getcwd()); pl = planning(); f = tune_file(pl) if pl else None
+    if not f: return
+    with locked(pl):
+        try: theirs = tune_notice(pl)["theirs"]
+        except GsdfError: theirs = []             # a command may be the repair; tune_shell_after says it is damaged
+        else:
+            if not theirs: return
+        write(tune_kept(d), json.dumps({"file": str(f), "pl": str(pl), "text": read(f), "theirs": theirs}))
+
+def tune_shell_after(d):
+    """What to tell Claude when a line of theirs went while its command ran, or None."""
+    kept = tune_kept(d)
+    if not kept.exists(): return None
+    k = json.loads(read(kept)); kept.unlink(); pl, f = Path(k["pl"]), Path(k["file"])
+    if tune_file(pl) != f: return None
+    with locked(pl):
+        st = tune_notice(pl); had, left = bare(k["text"]), bare(read(f))
+        gone = {l: had.count(l) for l in k["theirs"] if left.count(l) < had.count(l)}
+        if not gone: return None
+        st["gone"].update(gone)
+        # What stands in its place isn't claimed for the person: it is most likely the command's, and must not
+        # stop Claude from putting their line back.
+        for op, i, j, a, b in difflib.SequenceMatcher(None, had, left, autojunk=False).get_opcodes():
+            if op == "replace" and any(l in gone for l in had[i:j]):
+                st["theirs"] = [l for l in st["theirs"] if l in k["theirs"] or l not in left[a:b]]
+        save_tune(pl, st)
+    return "\n".join("While your command ran, this line of the person's went away from %s: `%s`. If your command did that, put it back. "
+                     "If not, they may have changed it themselves: ask them. If they agree that it's gone: gsdf tune let %s" % (setting(pl, "tune"), l, tune_quote(l)) for l in gone)
+
+def tune_refusal(pl, st):
+    """Why the release can't be made yet, or ''."""
+    name, f = setting(pl, "tune"), tune_file(pl)
+    if not f.is_file(): return "no release: %s (`gsdf cfg tune`) isn't there" % name
+    if not st["yes"]: return "no release: nobody said yes to %s yet. Ask if they are happy with how it sounds; after their yes: gsdf tune yes" % name
+    if st["yes"] != tune_sha(f): return "no release: %s changed since their yes. Ask again; after their yes: gsdf tune yes" % name
+    return ""
+
+def tune_after(now_, tool, ti):
+    """The file's text after this Edit or Write; None when the edit itself will fail."""
+    if tool == "Write": return ti.get("content")
+    old, new = ti.get("old_string") or "", ti.get("new_string") or ""
+    if not old or old not in now_: return None
+    return now_.replace(old, new) if ti.get("replace_all") else now_.replace(old, new, 1)
+
+def hook_tune(d, after):
+    """Before an edit (after=False): why it must wait for the person, or None. After one: it is `seen`.
+    A shell command is never stopped, only compared."""
+    if d.get("tool_name") == "Bash": return tune_shell_after(d) if after else tune_shell_before(d)
+    ti = d.get("tool_input") or {}
+    path = Path(d.get("cwd") or os.getcwd()) / (ti.get("file_path") or "")
+    there = next(p for p in path.parents if p.is_dir())
+    os.chdir(there); pl = planning()
+    f = tune_file(pl) if pl else None
+    if not f or not (f.samefile(path) if f.exists() and path.exists() else f.resolve() == path.resolve()): return None
+    with locked(pl):
+        if after:
+            st = tune_state(pl); tune_seen(st, read(f)); save_tune(pl, st); return None
+        st = tune_notice(pl)
+    if not st["theirs"]: return None
+    text = read(f); then = tune_after(text, d.get("tool_name"), ti)
+    if then is None: return None
+    # Counted, not looked up: of two lines that read the same, nobody can say which one is theirs.
+    had, left = bare(text), bare(then)
+    gone = [l for l in st["theirs"] if left.count(l) < had.count(l)]
+    return "\n".join("The person changed this line: `%s`. Ask them first. After their yes: gsdf tune let %s" % (l, tune_quote(l)) for l in gone) or None
+
+def tune_quote(l):
+    """In double quotes, or single ones when the shell would read something in it."""
+    import shlex
+    return shlex.quote(l) if re.search(r'["$`\\!]', l) else '"%s"' % l
+
+def cmd_tune(pl, what, line):
+    name, f = setting(pl, "tune"), tune_file(pl)
+    if not f: raise GsdfError("no file to tune here. Set it: gsdf cfg tune <file>")
+    if not f.is_file(): raise GsdfError("%s (`gsdf cfg tune`) isn't there" % name)
+    if line and what != "let": raise GsdfError("gsdf tune %s takes nothing after it" % what)
+    st = tune_notice(pl)
+    if what == "let":
+        l = " ".join(line).strip()
+        if l not in st["theirs"] and l not in st["gone"]: raise GsdfError("not one of their lines: `%s` (gsdf tune lists them)" % l)
+        st["theirs"] = [x for x in st["theirs"] if x != l]; st["gone"].pop(l, None); save_tune(pl, st)
+        for p in Path(tempfile.gettempdir()).glob("gsdf-tune-*.json"):          # the command this runs in, and any beside it
+            try: k = json.loads(read(p))
+            except ValueError: continue
+            if k["pl"] == str(pl) and l in k["theirs"]: k["theirs"].remove(l); write(p, json.dumps(k))
+        return print("`%s` may be changed now" % l)
+    if what == "yes":
+        st["yes"] = tune_sha(f); save_tune(pl, st); return print("yes to %s as it is now: gsdf rebuild --release makes the release" % name)
+    print("ready to tune since %s" % st["handed"] if st["handed"] else "not ready to tune yet: gsdf rebuild makes it so")
+    print("yes to this text: " + ("no" if not st["yes"] else "yes" if st["yes"] == tune_sha(f) else "no, it changed since their yes"))
+    mine = [(n, l) for n, l in enumerate(bare(read(f)), 1) if l in st["theirs"]]
+    print("their lines in %s:%s" % (name, "" if mine else " none"))
+    for n, l in mine: print("%5d  %s" % (n, l))
+    if st["gone"]: print("went away while a command of Claude's ran (put back, or ask them, then gsdf tune let):")
+    for l in st["gone"]: print("       %s" % l)
 
 def presets_dir():
     k = kit_dir(); return k / "presets" if k else None
@@ -1221,7 +1390,7 @@ def cmd_cfg(pl, a):
     if not a.key:
         for k, t, d, h in SETTINGS:
             v = setting(pl, k)
-            sh = ("set" if v else "(none)") if k in ("rebuild", "release") else ("on" if v is True else "off" if v is False else str(v))
+            sh = ("set" if v else "(none)") if k in ("rebuild", "release") else ("on" if v is True else "off" if v is False else str(v) or "(none)")
             print("%-20s %-8s %s" % (k, sh, h))
         print("%-20s %-8s %s" % ("preset", config(pl).get("preset") or "generic", "the project's type: " + ", ".join(preset_names())))
         print("%-20s %-8s %s" % ("verify.<step>", len(config(pl).get("verify") or {}), "verify steps: a command, \"agent: …\", \"skip: …\" or remove (gsdf cfg verify lists them)"))
@@ -1241,7 +1410,10 @@ def cmd_cfg(pl, a):
         if r not in t.split("|"): raise GsdfError("%s is one of %s" % (k, t.replace("|", ", ")))
         v = r
     else: v = r
+    old = setting(pl, k)
     cfg = config(pl, strict=True); cfg[k] = v; save_config(pl, cfg)
+    if k == "tune" and v != old:                  # another file: what was known is about the old one
+        (pl / TUNE_STATE).unlink(missing_ok=True); tune_notice(pl)
     print("%s = %s" % (k, v))
 
 def cmd_quick(pl, a):
@@ -2346,7 +2518,7 @@ def cmd_core(a):
 
 
 # =====================================================================================
-# Hooks — the four GSDF keeps (S2). One Python process each; they never fail loudly.
+# Hooks — the few GSDF keeps (S2). One Python process each; they never fail loudly.
 # =====================================================================================
 SECRET_OK_SUFFIX = ("example", "sample", "template", "dist")
 def always_secret(path):
@@ -2454,7 +2626,7 @@ def commit_message(cmd):
         i += 1
     return "\n\n".join(parts) if parts else None
 
-HOOKS = ("secret", "commit", "session")
+HOOKS = ("secret", "commit", "session", "tune", "tuned")
 def cmd_hook(name):
     # A session started before an update still calls the hooks it loaded then (2.x's `context` after every tool
     # call): a name this version no longer has does nothing, never an error that blocks every tool call.
@@ -2464,6 +2636,9 @@ def cmd_hook(name):
     try:
         if name == "secret":
             why = hook_secret(d)
+            if why: sys.stderr.write(why + "\n"); return 2
+        elif name in ("tune", "tuned"):
+            why = hook_tune(d, name == "tuned")
             if why: sys.stderr.write(why + "\n"); return 2
         elif name == "commit":
             cmd = (d.get("tool_input") or {}).get("command", "")
@@ -2484,6 +2659,9 @@ def cmd_hook(name):
                 print("gsdf: next is `%s%s` (%s). `gsdf state` for more." % (v, " " + str(p.id) if p else "", why))
                 if v == "migrate":
                     print("gsdf: this project is in the 1.x format — run `gsdf migrate` and show the user the dry run.")
+    except GsdfError as e:
+        if name not in ("tune", "tuned"): return 0
+        sys.stderr.write("%s\n" % e); return 2            # the record of their lines is damaged: not a fault to let pass
     except Exception:
         return 0
     return 0
@@ -2531,6 +2709,8 @@ def build_parser():
     iss.add_parser("count").add_argument("phase", nargs="?")
     q = add("quick", "list quick tasks, or start one: gsdf quick <words…>"); q.add_argument("slug", nargs="*", default=None)
     add("rebuild", "rebuild and install the product; quiet unless it fails").add_argument("--release", action="store_true", help="the release build (plugins: no tuning controls)")
+    t = add("tune", "the file a person tunes: is it ready, did they say yes, their lines; let \"<line>\" frees one, yes keeps their yes")
+    t.add_argument("what", nargs="?", choices=["let", "yes"]); t.add_argument("line", nargs=argparse.REMAINDER)   # a line may start with a dash
     c = add("cfg", "how GSDF behaves here; with a value, writes config.json"); c.add_argument("key", nargs="?"); c.add_argument("value", nargs=argparse.REMAINDER)   # a command's own --flags are part of the value
     add("rules", "the rules every change must follow (universal + this project's preset)")
     i = add("init", "scaffold .planning/ here"); i.add_argument("name"); i.add_argument("--preset", default="generic")
@@ -2553,7 +2733,7 @@ def build_parser():
     s = kss.add_parser("install", help="copy every built bundle into this computer's plug-in folders"); s.add_argument("--build", default="build", help="the build folder whose products to copy (default build)")
     kss.add_parser("clap-probe", help="a .clap's parameters; for a lone on/off one, that it takes a value (validate uses it)").add_argument("bundle")
     add("statusline", "Claude Code status line")
-    add("hook", "Claude Code hook entry point (reads the hook payload on stdin): secret | commit | session").add_argument("name")
+    add("hook", "Claude Code hook entry point (reads the hook payload on stdin): secret | commit | session | tune | tuned").add_argument("name")
     b = add("bug", "record a GSDF bug you hit, then carry on (never hand-patch .planning/ around it)"); b.add_argument("text", nargs="+"); b.add_argument("--class", dest="cls", choices=BUG_CLASSES, default="other")
     b = add("bugs", "open bug reports, grouped by class"); b.add_argument("--fixed"); b.add_argument("note", nargs="*"); b.add_argument("--count", action="store_true")
     return ap
@@ -2608,6 +2788,7 @@ def main(argv):
         if c == "check": return cmd_check(pl)
         if c == "rebuild": sys.exit(cmd_rebuild(pl, a.release))
         if c == "cfg": return cmd_cfg(pl, a)
+        if c == "tune": return cmd_tune(pl, a.what, a.line)
         if c == "quick": return cmd_quick(pl, a)
         if c == "phase":
             if a.sub == "list": return cmd_phase_list(pl)

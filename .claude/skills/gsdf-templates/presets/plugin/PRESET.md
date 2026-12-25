@@ -18,5 +18,10 @@ what a row does). The user moves them while playing; every move is saved to
 the release build, which has none of the tuning controls. Controls a buyer plays with are plugin
 parameters, not table rows.
 
+**Or the sound is written in Tell** (github.com/Daftsins/tell, its page `plugin/README.md`): a small language
+in plain words, in a file like `src/sound.tell`. The person changes it, saves, and hears it while the plugin
+plays. Then `gsdf cfg tune src/sound.tell`: every `gsdf rebuild` ends with "ready to tune", their lines are
+changed only after asking, and the release waits for their yes to that text. All other plugins use `kTuning`.
+
 A private core (the owner's own DSP, look or licensing) is optional and lives in its own repo;
 `gsdf core path` names it and the plugin calls its parts like SDK parts.

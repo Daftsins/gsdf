@@ -6,18 +6,18 @@ allowed-tools: [Bash, Read, Edit, Write, Glob, Grep, AskUserQuestion]
 
 Phase: `$ARGUMENTS` (default: current)
 
-**Re-entering:** `gsdf next` should say `iterate N`; then `gsdf phase start N iterate`, show
+**Re-entering:** `gsdf next` says `iterate N`; then `gsdf phase start N iterate`, show
 `gsdf tryit N` and `gsdf iter list N`, and say: "Iterate mode, phase N. Tell me what to change. Say
 **approved** when it's right."
 
 ## The loop
 
-Edit directly. No plans, no agents, no commits: the tree builds up until approve.
+Edit directly. No plans, agents or commits until approve.
 
 - **Check the smallest thing that proves the change:** the test next to what you touched (one file,
   a `ctest -R` filter), nothing for a comment or a string. Approve runs the verify steps.
-- **`gsdf rebuild` before every "try it".** Never hand the user a command. Then one line: what you
-  did and what to try.
+- **`gsdf rebuild` before every "try it".** Never hand the user a command. Then one line: what
+  changed, what to try.
 - **Log each accepted change:** `gsdf iter log N "<what they wanted> → <what you did> [files]"`. A
   change is accepted when the user says so or moves on.
 - **Rules the user states** ("always…", "from now on…"): `gsdf note "<the rule>"`.
@@ -25,18 +25,19 @@ Edit directly. No plans, no agents, no commits: the tree builds up until approve
   ROADMAP.md (keep ids and headings), then `gsdf check`. One that replaces a whole plan: that plan's SUMMARY gets
   `status: superseded`, naming the decision and the plan that replaces it.
 - **Plugins, tuning by hand:** the installed build has a `tune · <name>` control per `kTuning` row, in the
-  plugin window's tuning panel beside its live readouts.
-  Tell the user which ones to try for what they're after. "Keep them": copy the rows from
+  plugin window's tuning panel. Tell the user which ones to try. "Keep them": copy the rows from
   `tuning/kept.txt` into the table with `// set by ear, <date>`. "Warmer", "release longer": change
   the row yourself, rebuild, they listen.
+- **With `gsdf cfg tune` set:** they change that file while it plays. Hand over with the last line of
+  `gsdf rebuild`. Before you change it: `gsdf tune`. A line that is theirs changes only after asking.
 
 ## Something broken
 
-A defect (it should work and doesn't), not a preference:
+A defect, not a preference:
 
-1. **Reproduce.** If a quick check can show it (a test, a command), write it and see it fail.
-   If only ears or eyes can, say what you'll listen or look for.
-2. **Find the mechanism.** Trace the wrong value back to where it starts. Test one theory at a time.
+1. **Reproduce.** If a quick check can show it, write it and see it fail. If only ears or
+   eyes can, say what you'll listen or look for.
+2. **Find the mechanism.** Trace the wrong value back to where it starts. One theory at a time.
 3. **Fix it there,** then look for the same cause elsewhere (same helper, same pattern, other
    rates and inputs) and fix those too. Run the check: it passes now.
 4. **Log it** with the cause: `gsdf iter log N "<symptom> → <fix> [files]" --cause "<the mechanism>"`.

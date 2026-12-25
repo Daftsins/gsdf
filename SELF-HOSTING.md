@@ -28,6 +28,23 @@ bugs. Fix it the way the rules say:
 Never widen a regex in one place while the other readers keep their own — that is how three 1.x
 fixes caused the next round of bugs. Tolerant reading of old layouts belongs only in `migrate`.
 
+## A private name isn't committed
+
+This repo and gsdf-sdk are public. In a new clone of either, once:
+
+```bash
+sh hooks/install.sh
+```
+
+It links two hooks into the clone's `.git/hooks/`. `pre-commit` reads what the commit would hold from git's index,
+`commit-msg` reads the message; both run `tests/checks/leakcheck.py`. The private names are in
+`~/.config/gsdf/denylist.txt` (or the file `$GSDF_DENYLIST` names), one on each line. Without that list no commit goes
+through. A find names the file and the number of the entry, never the name.
+
+If another hook is there, `install.sh` changes nothing and says so. Where `core.hooksPath` is set for all repos, the hooks
+there have to go on to `.git/hooks/`; `install.sh` tries that and says if they don't. `hooks/` and `leakcheck.py` are the
+same in both repos: change both.
+
 ## Testing a change for real
 
 The unit tests run the CLI against throwaway projects. For a change to routing, plan parsing or

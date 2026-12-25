@@ -156,6 +156,20 @@ class WhatRunsWhen(unittest.TestCase):
         t = self.words(".claude/commands/gsdf/progress.md")
         self.assertIn('`gsdf milestone close "<name>"`', t); self.assertIn("continue-here.md", t)
 
+    def test_every_way_to_a_release_goes_through_the_stop(self):
+        """With `gsdf cfg tune` set: each command that hands over or releases says so, and only approve releases."""
+        for name in ("auto", "execute", "iterate", "approve"):
+            self.assertIn("`gsdf cfg tune`", self.words(".claude/commands/gsdf/%s.md" % name), name)
+        for name in ("auto", "execute", "iterate"):
+            self.assertIn("last line of `gsdf rebuild`", self.words(".claude/commands/gsdf/%s.md" % name), name)
+        self.assertEqual([f.stem for f in COMMANDS if "rebuild --release" in f.read_text()], ["approve"])
+        a = self.words(".claude/commands/gsdf/approve.md")
+        self.assertIn("Are you happy with how it sounds?", a); self.assertIn("Never say yes for them", a)
+        self.assertLess(a.index("Are you happy"), a.index("`gsdf tune yes`"))
+        t = self.words(".claude/commands/gsdf/auto.md")
+        self.assertLess(t.index("the second planned stop"), t.index("then, more phases to come")); self.assertNotIn("the one planned stop", t)
+        self.assertIn("ready to tune: ", (ROOT / "bin" / "gsdf").read_text())
+
     def test_core_model(self):
         t = self.words("docs/CORE-MODEL.md")
         for need in ("`verify_timeout`", "SIGTERM", "SIGKILL after 10 s", "`paths`", "`milestone`", "gsdf cfg verify.<step>.paths",
@@ -170,7 +184,10 @@ class ManualTuning(unittest.TestCase):
     def test_no_tune_command_left(self):
         self.assertFalse((CL / "commands" / "gsdf" / "tune.md").exists())
         for f in ALL: self.assertNotIn("/gsdf:tune", f.read_text(), f.name)
-        self.assertNotIn("tune", subparsers(gsdf.build_parser()))
+        # `gsdf tune` is back since 2026-12-24 as something else: whose lines a tuned file holds and a yes to it. The
+        # 2.x tuning machinery (a session, values, saved versions) stays gone: it takes `let` and `yes`, nothing more.
+        what = next(a for a in subparsers(gsdf.build_parser())["tune"]._actions if a.dest == "what")
+        self.assertEqual(what.choices, ["let", "yes"])
 
     def test_docs_say_how(self):
         for rel in ("commands/gsdf/iterate.md", "skills/gsdf-templates/presets/plugin/PRESET.md"):

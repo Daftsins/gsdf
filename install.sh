@@ -176,7 +176,8 @@ if not oc or "gsd-statusline" in oc or "gsdf" in oc:
     print("  status line: GSDF's" + (" (replaced GSD's; previous kept in gsdf-statusline.previous.json)" if oc and "gsdf" not in oc else ""))
 else:
     print("  status line: left as is (yours). To use GSDF's, set statusLine.command to:\n      %s" % sl["command"])
-# GSDF's hooks: secret guard on file reads and writes, commit rules, session start + update check.
+# GSDF's hooks: secret guard on file reads and writes, commit rules, the lines a person tuned (`gsdf cfg tune`),
+# session start + update check.
 # 2.x also had a context warning after every tool call; it is removed here like any other GSDF hook.
 # Re-installing replaces GSDF's own entries and never touches anyone else's.
 H = cur.setdefault("hooks", {})
@@ -190,12 +191,14 @@ for ev in list(H):
     H[ev] = groups
     if not H[ev]: H.pop(ev)
 want = [("SessionStart", None, "session"), ("PreToolUse", "Read|Grep|Edit|Write|Bash", "secret"),
-        ("PreToolUse", "Bash", "commit")]
+        ("PreToolUse", "Bash", "commit"),
+        ("PreToolUse", "Edit|Write|Bash", "tune"), ("PostToolUse", "Edit|Write|Bash", "tuned"),
+        ("PostToolUseFailure", "Bash", "tuned")]          # a command that ends with an error may have changed the file too
 for ev, matcher, name in want:
     g = {"hooks": [{"type": "command", "command": '"%s" hook %s' % (cli, name), "timeout": 10}]}
     if matcher: g["matcher"] = matcher
     H.setdefault(ev, []).append(g)
-print("  hooks: secret guard, commit rules, session start")
+print("  hooks: secret guard, commit rules, the lines a person tuned, session start")
 dst.write_text(json.dumps(cur, indent=2) + "\n")
 PY
 fi

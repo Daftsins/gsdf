@@ -12,6 +12,7 @@ same parser before the command returns.
   config.json         settings, verify steps, preset
   state.json          machine state, written only by gsdf: {"active": "<id>", "mode": "...", "since": "...", "full_suite": {...}}
   verify-passed.json  commands that passed on a tree fingerprint (verify reuses them on the same tree)
+  tune.json           the file a person tunes, written only by gsdf (section 11)
   continue-here.md    a /gsdf:pause handoff, read by `gsdf context` and cleared by /gsdf:progress
   phases/<id>-<slug>/ <id>-CONTEXT.md  <id>-RESEARCH.md  <id>-<pp>-PLAN.md  <id>-<pp>-SUMMARY.md
                       <id>-ITERATIONS.md  <id>-SKIPPED.md
@@ -138,3 +139,36 @@ one line, starts lowercase, no `type(scope):` prefix, no "Co-Authored-By", no "C
 `gsdf bug "<text>" [--class <phase-id|routing|plan-parse|verify|args|docs|other>]`. `gsdf bugs`
 groups by class and shows "class X hit N times". Agents never hand-edit `.planning/` structure
 to work around a gsdf bug.
+
+## 11. The file a person tunes — owner: `tune_notice`
+
+`gsdf cfg tune <file>` (empty by default: then nothing here happens) names one file that a person changes by
+hand, in the open plugin. git can't say which lines are theirs, because nothing is committed while a phase is
+open. `tune.json` holds:
+
+| key | what |
+|---|---|
+| `seen` | the text as it was last looked at |
+| `theirs` | the person's lines, without the spaces around them |
+| `handed` | when it was last ready to tune |
+| `yes` | the sha256 of the text they agreed to |
+| `gone` | their lines that went away while a command of Claude's ran |
+
+- **Whose change:** what differs between `seen` and the file now was done by the person. New and changed lines
+  go to `theirs`; a line that isn't in the file any more leaves it. The two hooks keep Claude's own edits out:
+  `tune` (before Edit|Write) looks first, `tuned` (after) sets `seen`. A new line nobody can place, by a script or
+  a pull, counts as the person's. The first look, at `gsdf cfg tune`, claims nothing.
+- **Shell commands** (Bash) are never stopped, but the text before and after each is compared. A line of theirs that
+  went in between is kept in `gone`, and Claude is told: put it back, or ask. Once back it is theirs again; `gsdf tune
+  let` ends it. A line that went while no command ran was taken out by the person, and nothing is said.
+- **What can't be told apart:** a person who takes out a line while a command runs, or waits for permission, is asked
+  about it. What a background command does after its start, or a command that was cancelled, counts as the person's, so a
+  line it takes is not told. The same for a command started in another project's folder, and for other tools that write.
+- **First refusal:** `tune` stops an edit (exit 2) that would take away one of their lines, and names it. After
+  their yes, `gsdf tune let "<line>"` frees it. Where several lines read the same, taking away any is asked.
+- **The stop:** `gsdf rebuild` sets `handed`, empties `yes` and ends with the `ready to tune: …` line.
+- **Second refusal:** `gsdf rebuild --release` builds nothing (exit 1) without `yes`, or when the file isn't
+  that text any more. `gsdf tune yes` keeps the text of now; a save while the release is built is told, exit 1.
+- `gsdf tune`: ready since when, a yes to this text or not, their lines with their numbers.
+- A damaged `tune.json` stops edits to that file, `gsdf tune` and `gsdf rebuild` until it is repaired. Any other fault
+  inside a hook lets the edit through.

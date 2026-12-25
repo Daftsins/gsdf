@@ -1511,5 +1511,252 @@ class KitInstall(unittest.TestCase):
         finally: t.cleanup()
 
 
+class Tune(unittest.TestCase):
+    """`gsdf cfg tune <file>`: a person tunes that file by hand. Their lines stay theirs, and a release needs
+    their yes to the very text it is made from."""
+    FILE = "src/sound.tell"
+    TEXT = "drive is 2\ntone is 800\n\nloop\n  play drive\nend\n"
+
+    def setUp(self):
+        self.t = Tree(order=["01"]); self.addCleanup(self.t.cleanup)
+        g.save_config(self.t.pl, {"verify": {}, "rebuild": "echo tuning >> built", "release": "echo release >> built"})
+        self.put(self.TEXT)
+    def path(self): return self.t.root / self.FILE
+    def put(self, text): g.write(self.path(), text)
+    def person(self, old, new):
+        text = self.path().read_text(); self.assertIn(old, text); self.put(text.replace(old, new))
+    def on(self): self.assertEqual(self.t.cli("cfg", "tune", self.FILE)[0], 0)
+    def built(self): f = self.t.root / "built"; return f.read_text().split() if f.exists() else []
+    def hook(self, name, tool, ti, cwd=None, id="toolu_1"):
+        r = subprocess.run([sys.executable, str(BIN), "hook", name], input=json.dumps({"cwd": str(cwd or self.t.root), "tool_name": tool, "tool_input": ti, "tool_use_id": "%s %s" % (self.t.root, id)}),
+                           capture_output=True, text=True, cwd=cwd or self.t.root)
+        return r.returncode, r.stderr
+    def claude(self, old, new, **more):
+        """One Edit the way Claude Code makes it: the hook before, the edit unless it was stopped, the hook after."""
+        ti = dict(file_path=str(self.path()), old_string=old, new_string=new, **more)
+        code, err = self.hook("tune", "Edit", ti)
+        if code: return code, err
+        self.put(self.path().read_text().replace(old, new)); self.assertEqual(self.hook("tuned", "Edit", ti), (0, "")); return 0, err
+    def shell(self, cmd, during=None):
+        """One Bash call the way Claude Code makes it; what the hook after it says. during: what the person does meanwhile."""
+        self.assertEqual(self.hook("tune", "Bash", {"command": cmd}), (0, ""), "a command is never stopped")
+        subprocess.run("gsdf() { %s %s \"$@\"; }; %s" % (shlex.quote(sys.executable), shlex.quote(str(BIN)), cmd), shell=True, cwd=self.t.root, capture_output=True)
+        if during: during()
+        code, err = self.hook("tuned", "Bash", {"command": cmd}); self.assertEqual(code, 2 if err else 0); return err
+    def theirs(self): return g.tune_state(self.t.pl)["theirs"]
+
+    def test_tune_keeps_the_lines_a_person_changed(self):
+        self.on()
+        self.person("drive is 2", "drive is 3.5")
+        self.assertEqual(self.claude("tone is 800", "tone is 900"), (0, ""), "another line goes through")
+        self.assertEqual(self.theirs(), ["drive is 3.5"], "Claude's own line is not theirs")
+        code, err = self.claude("drive is 3.5", "drive is 1")
+        self.assertEqual(code, 2)
+        self.assertEqual(err.strip(), 'The person changed this line: `drive is 3.5`. Ask them first. After their yes: gsdf tune let "drive is 3.5"')
+        self.assertIn("drive is 3.5", self.path().read_text())
+        code, out = self.t.cli("tune", "let", "drive is 3.5"); self.assertEqual(code, 0, out)
+        self.assertEqual(self.claude("drive is 3.5", "drive is 1"), (0, ""))
+        self.assertEqual(self.theirs(), [])
+
+    def test_tune_stops_a_whole_new_file_too(self):
+        self.on(); self.person("tone is 800", "tone is 650\n-- darker, it hurt")
+        ti = {"file_path": str(self.path()), "content": "drive is 2\ntone is 900\n"}
+        code, err = self.hook("tune", "Write", ti)
+        self.assertEqual(code, 2); self.assertIn("`tone is 650`", err); self.assertIn("`-- darker, it hurt`", err)
+        self.assertEqual(self.hook("tune", "Write", dict(ti, content="tone is 650\n   -- darker, it hurt\n"))[0], 0, "their lines are still in it")
+        self.assertEqual(self.t.cli("tune", "let", "-- darker, it hurt")[0], 0, "a line may start with a dash")
+        self.assertEqual(self.theirs(), ["tone is 650"])
+        self.assertNotEqual(self.t.cli("tune", "let", "not a line")[0], 0)
+
+    def test_tune_lines_leave_with_the_person_and_layout_is_nobodys(self):
+        self.on(); self.person("drive is 2", "drive is 4"); self.t.cli("tune"); self.assertEqual(self.theirs(), ["drive is 4"])
+        self.person("drive is 4\n", ""); self.t.cli("tune"); self.assertEqual(self.theirs(), [])
+        self.person("  play drive", "      play drive"); self.t.cli("tune"); self.assertEqual(self.theirs(), [], "only the spaces moved")
+
+    def test_tune_two_lines_that_read_the_same(self):
+        """Nobody can say which of the two is theirs, so taking one away is asked."""
+        self.put("a is 1\nloop\na is 2\nend\n"); self.on(); self.person("a is 2", "a is 1")
+        self.assertEqual(self.claude("a is 1\nloop", "a is 5\nloop")[0], 2)
+        self.assertEqual(self.claude("a is 1", "a is 5", replace_all=True)[0], 2)
+
+    def test_tune_quotes_what_the_shell_would_read(self):
+        line = 'say "it\'s $5"'
+        self.on(); self.person("drive is 2", line)
+        code, err = self.claude(line, "x"); self.assertEqual(code, 2)
+        cmd = err.strip().split("yes: gsdf ", 1)[1]
+        self.assertEqual(self.t.cli(*shlex.split(cmd))[0], 0, cmd); self.assertEqual(self.theirs(), [])
+
+    def test_tune_hook_finds_the_project_from_the_file(self):
+        self.on(); self.person("drive is 2", "drive is 3"); other = Tree(order=["01"]); self.addCleanup(other.cleanup)
+        self.assertEqual(self.hook("tune", "Edit", {"file_path": str(self.path()), "old_string": "drive is 3", "new_string": "x"}, cwd=other.root)[0], 2)
+        self.assertEqual(self.hook("tune", "Edit", {"file_path": self.FILE, "old_string": "drive is 3", "new_string": "x"})[0], 2)
+        self.assertEqual(self.hook("tune", "Edit", {"file_path": str(self.t.root / "src" / "plugin.cpp"), "old_string": "drive is 3", "new_string": "x"})[0], 0)
+
+    def test_tune_hook_faults_let_the_edit_through(self):
+        self.on(); self.person("drive is 2", "drive is 3")
+        for ti in ({}, {"file_path": None}, {"file_path": "/nowhere/at/all"}, {"file_path": str(self.path()), "old_string": 5}):
+            for name in ("tune", "tuned"): self.assertEqual(self.hook(name, "Edit", ti)[0], 0, ti)
+
+    def test_tune_a_damaged_record_stops_edits_until_it_is_put_right(self):
+        self.on(); self.person("drive is 2", "drive is 3"); self.t.cli("tune"); f = self.t.pl / "tune.json"; good = f.read_text()
+        for bad in ("{ broken", "", "[]", '{"theirs": "drive is 3"}', good[:40]):
+            f.write_text(bad)
+            code, err = self.claude("drive is 3", "drive is 1"); self.assertEqual(code, 2, bad); self.assertIn("tune.json is damaged", err); self.assertIn("ask", err)
+            self.assertEqual(self.hook("tune", "Edit", {"file_path": str(f), "old_string": bad, "new_string": good})[0], 0, "it can be put right")
+            self.assertIn("tune.json is damaged", self.shell("true"), "a command isn't stopped, but Claude is told")
+            for cmd in (["tune"], ["tune", "yes"], ["rebuild"], ["rebuild", "--release"]):
+                code, out = self.t.cli(*cmd); self.assertNotEqual(code, 0, cmd); self.assertIn("tune.json is damaged", out)
+            self.assertEqual((f.read_text(), self.built()), (bad, []), "nothing written over it, nothing built")
+        f.write_text(good); self.assertIn("The person changed this line", self.claude("drive is 3", "drive is 1")[1])
+
+    def test_tune_a_command_that_takes_their_line_is_told(self):
+        self.on(); self.person("drive is 2", "drive is 3.5"); sed = "sed -i.bak 's/drive is 3.5/drive is 1/' " + self.FILE
+        # On its own, moving the session elsewhere, and with a gsdf command that looks at the file before the hook does.
+        for cmd in (sed, sed + " && gsdf rebuild", sed + "; gsdf tune; false"):
+            err = self.shell(cmd); self.assertIn("`drive is 3.5`", err, cmd); self.assertIn('gsdf tune let "drive is 3.5"', err)
+            code, out = self.t.cli("tune"); self.assertIn("drive is 3.5", out); self.assertEqual(self.shell("true"), "", "told once")
+            self.assertEqual(self.claude("drive is 1", "drive is 3.5"), (0, ""), "putting it back needs no yes")
+            self.assertEqual(self.theirs(), ["drive is 3.5"]); self.assertEqual(self.claude("drive is 3.5", "drive is 1")[0], 2, "theirs again")
+        self.assertIn("`drive is 3.5`", self.shell("mv %s away" % self.FILE)); self.assertEqual(self.shell("mv away " + self.FILE), "")
+        self.assertEqual(g.tune_state(self.t.pl)["gone"], {}); self.assertEqual(self.theirs(), ["drive is 3.5"])
+        self.shell(sed); self.assertEqual(self.t.cli("tune", "let", "drive is 3.5")[0], 0); self.assertNotIn("3.5", self.t.cli("tune")[1])
+
+    def test_tune_a_command_after_which_the_session_is_elsewhere(self):
+        self.on(); self.person("drive is 2", "drive is 3"); other = Tree(order=["01"]); self.addCleanup(other.cleanup)
+        self.hook("tune", "Bash", {"command": "x"}); self.person("drive is 3\n", "")
+        code, err = self.hook("tuned", "Bash", {"command": "x"}, cwd=other.root); self.assertEqual(code, 2); self.assertIn("`drive is 3`", err)
+
+    def test_tune_commands_side_by_side(self):
+        self.on(); self.person("drive is 2", "drive is 3")
+        self.hook("tune", "Bash", {}, id="a"); self.person("drive is 3\n", ""); self.hook("tune", "Bash", {}, id="b")
+        self.assertEqual(self.hook("tuned", "Bash", {}, id="b"), (0, "")); self.assertIn("`drive is 3`", self.hook("tuned", "Bash", {}, id="a")[1])
+
+    def test_tune_a_command_with_their_yes_or_without_harm_is_quiet(self):
+        self.on(); self.person("drive is 2", "drive is 3.5"); self.t.cli("tune")
+        self.assertEqual(self.shell("sed -i.bak 's/tone is 800/tone is 9/' " + self.FILE), "")
+        self.assertEqual(self.shell("gsdf tune let 'drive is 3.5' && sed -i.bak 's/drive is 3.5/drive is 1/' " + self.FILE), "")
+        self.assertIn("drive is 1", self.path().read_text())
+
+    def test_tune_a_person_takes_out_their_own_line(self):
+        self.on(); self.person("drive is 2", "drive is 3\nvibe is 4"); self.shell("true")
+        self.person("vibe is 4\n", ""); self.assertEqual(self.shell("true"), "", "between two commands: their right")
+        self.addCleanup(lambda: g.tune_kept({"tool_use_id": "%s denied" % self.t.root}).unlink(missing_ok=True))
+        self.hook("tune", "Bash", {}, id="denied"); self.person("drive is 3\n", ""); self.assertEqual(self.shell("true"), "", "a command that never ran")
+        self.assertEqual(g.tune_state(self.t.pl)["gone"], {}); self.assertEqual(self.theirs(), [])
+        # While a command runs nobody can tell: it is told as a question, and other lines they saved stay theirs.
+        self.person("tone is 800", "tone is 700")
+        err = self.shell("true", during=lambda: self.put("tone is 600\n\nloop\n  play loud\nend\n"))
+        self.assertIn("may have changed it themselves", err); self.assertEqual(self.theirs(), ["play loud"])
+
+    def test_tune_rebuild_hands_over_and_a_release_needs_a_yes_to_this_text(self):
+        self.on()
+        code, out = self.t.cli("tune"); self.assertEqual(code, 0, out); self.assertIn("not ready to tune yet", out)
+        code, out = self.t.cli("rebuild"); self.assertEqual(code, 0, out)
+        self.assertEqual(out.strip().splitlines()[-1], "ready to tune: open the plugin in your DAW, change src/sound.tell, save and listen. Say when you are happy.")
+        self.person("drive is 2", "drive is 3")
+        code, out = self.t.cli("tune"); self.assertIn("ready to tune since", out); self.assertIn("yes to this text: no", out); self.assertIn("    1  drive is 3", out)
+        code, out = self.t.cli("rebuild", "--release"); self.assertEqual(code, 1); self.assertIn("nobody said yes", out)
+        self.assertEqual(self.built(), ["tuning"], "without a yes nothing is built")
+        self.assertEqual(self.t.cli("tune", "yes")[0], 0); self.assertIn("yes to this text: yes", self.t.cli("tune")[1])
+        code, out = self.t.cli("rebuild", "--release"); self.assertEqual(code, 0, out); self.assertNotIn("ready to tune", out)
+        self.assertEqual(self.built(), ["tuning", "release"])
+        self.person("tone is 800", "tone is 700")
+        code, out = self.t.cli("rebuild", "--release"); self.assertEqual(code, 1); self.assertIn("changed since their yes", out)
+        self.assertEqual(self.built(), ["tuning", "release"])
+        # Tuning again after a release: the same file, their lines still known, and a new yes is needed.
+        before = self.path().read_text(); self.assertEqual(self.t.cli("rebuild")[0], 0)
+        self.assertEqual(self.path().read_text(), before); self.assertEqual(self.theirs(), ["drive is 3", "tone is 700"])
+        self.assertIn("nobody said yes", self.t.cli("rebuild", "--release")[1])
+
+    def test_tune_a_save_while_the_release_builds_is_told(self):
+        g.save_config(self.t.pl, {"verify": {}, "release": "echo 'drive is 9' >> %s" % self.FILE}); self.on(); self.t.cli("tune", "yes")
+        code, out = self.t.cli("rebuild", "--release"); self.assertEqual(code, 1); self.assertIn("changed while the release was built", out)
+
+    def test_tune_a_failed_rebuild_is_not_ready(self):
+        g.save_config(self.t.pl, {"verify": {}, "rebuild": "false"}); self.on()
+        code, out = self.t.cli("rebuild"); self.assertEqual(code, 1); self.assertNotIn("ready to tune", out)
+        self.assertIn("not ready to tune yet", self.t.cli("tune")[1])
+
+    def test_tune_another_file_starts_afresh(self):
+        self.on(); self.person("drive is 2", "drive is 3"); self.t.cli("tune"); g.write(self.t.root / "src" / "b.tell", "x is 1\n")
+        self.t.cli("cfg", "tune", self.FILE); self.assertEqual(self.theirs(), ["drive is 3"], "the same file again keeps them")
+        self.t.cli("cfg", "tune", "src/b.tell"); st = g.tune_state(self.t.pl); self.assertEqual((st["seen"], st["theirs"]), ("x is 1\n", []))
+        os.remove(self.t.root / "src" / "b.tell"); code, out = self.t.cli("rebuild", "--release"); self.assertEqual(code, 1); self.assertIn("isn't there", out)
+
+    def test_tune_unset_changes_nothing(self):
+        self.person("drive is 2", "drive is 3"); self.assertEqual(self.claude("drive is 3", "drive is 1"), (0, ""))
+        code, out = self.t.cli("rebuild"); self.assertEqual(code, 0); self.assertNotIn("tune", out)
+        self.assertEqual(self.t.cli("rebuild", "--release")[0], 0); self.assertEqual(self.built(), ["tuning", "release"])
+        self.assertNotEqual(self.t.cli("tune")[0], 0); self.assertEqual(self.shell("rm " + self.FILE), ""); self.assertFalse((self.t.pl / "tune.json").exists())
+
+    def test_tune_hooks_come_with_the_install(self):
+        """The settings part of install.sh, run on a made-up settings file, twice: each hook is there once."""
+        part = re.search(r"\"\$DEST/bin/gsdf\" <<'PY'\n(.*?)\nPY\n", (ROOT / "install.sh").read_text(), re.S).group(1)
+        f = self.t.root / "settings.json"
+        for _ in range(2): subprocess.run([sys.executable, "-", str(f), "/x/bin/gsdf"], input=part, text=True, check=True, capture_output=True)
+        h = json.loads(f.read_text())["hooks"]
+        for ev, name, tools in (("PreToolUse", "tune", "Edit|Write|Bash"), ("PostToolUse", "tuned", "Edit|Write|Bash"), ("PostToolUseFailure", "tuned", "Bash")):
+            self.assertEqual([x["matcher"] for x in h.get(ev, []) if x["hooks"][0]["command"].endswith(" hook " + name)], [tools], ev)
+
+
+class CommitHooks(unittest.TestCase):
+    """hooks/: a commit with a private name in a file, a file's name or the message is stopped. A made-up list and
+    made-up names, a home folder and git settings of its own."""
+    NAME = "Zorblatt"
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="gsdf hooks ")); self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.home = self.dir / "home"; self.home.mkdir(); self.repo = self.dir / "a repo"; self.list = self.home / ".config" / "gsdf" / "denylist.txt"
+        g.write(self.list, "# made up\nquuxcorp\n%s\n" % self.NAME.lower())
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "GSDF_DENYLIST"}
+        self.env.update(HOME=str(self.home), GIT_CONFIG_GLOBAL=str(self.home / "gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+        g.write(self.home / "gitconfig", "[user]\n\tname = t\n\temail = t@example.com\n")
+        for d in ("hooks", "tests/checks"): shutil.copytree(ROOT / d, self.repo / d, ignore=shutil.ignore_patterns("__pycache__"))
+        self.git("init", "-q"); self.git("add", "."); self.git("commit", "-qm", "start")
+    def run_(self, *cmd): return subprocess.run(cmd, cwd=self.repo, env=self.env, capture_output=True, text=True)
+    def git(self, *a):
+        r = self.run_("git", *a); self.assertEqual(r.returncode, 0, r.stderr); return r.stdout
+    def install(self): return self.run_("sh", "hooks/install.sh")
+    def commit(self, *a):
+        """(went through, what it said), and what it said never holds the name."""
+        n = self.git("rev-list", "--count", "HEAD"); r = self.run_("git", "commit", *a); out = r.stdout + r.stderr
+        self.assertEqual(r.returncode == 0, self.git("rev-list", "--count", "HEAD") != n, out)
+        self.assertNotIn(self.NAME.lower(), out.lower()); return r.returncode == 0, out
+
+    def test_a_private_name_is_not_committed(self):
+        r = self.install(); self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(self.install().returncode, 0, "twice is fine")
+        self.assertEqual(self.git("status", "--porcelain"), "", "no file git knows changed")
+        g.write(self.repo / "a.txt", "fine\n"); self.git("add", "."); self.assertTrue(self.commit("-qm", "a clean one")[0])
+        g.write(self.repo / "a.txt", "made for %s\n" % self.NAME)
+        ok, out = self.commit("-qam", "in a file"); self.assertFalse(ok); self.assertIn("a.txt:1: denylist entry #2", out)
+        ok, out = self.commit("-qm", "one path", "a.txt"); self.assertFalse(ok, "the index of this commit, not the usual one")
+        self.git("add", "a.txt"); g.write(self.repo / "a.txt", "fine\n"); self.assertFalse(self.commit("-qm", "only in the index")[0])
+        self.git("add", "a.txt"); g.write(self.repo / ("%s.txt" % self.NAME), "x\n"); self.git("add", ".")
+        ok, out = self.commit("-qm", "in a name"); self.assertFalse(ok); self.assertIn("***.txt (name):1: denylist entry #2", out)
+        self.git("rm", "-qf", "%s.txt" % self.NAME)
+        ok, out = self.commit("--allow-empty", "-qm", "thanks to %s" % self.NAME); self.assertFalse(ok); self.assertIn("commit message:1: denylist entry #2", out)
+
+    def test_no_list_no_commit(self):
+        self.install(); self.list.unlink()
+        ok, out = self.commit("--allow-empty", "-qm", "x"); self.assertFalse(ok); self.assertIn(str(self.list), out)
+        other = self.dir / "other.txt"; g.write(other, "something\n"); self.env["GSDF_DENYLIST"] = str(other)
+        self.assertTrue(self.commit("--allow-empty", "-qm", "x")[0], "$GSDF_DENYLIST names another list")
+
+    def test_install_leaves_another_hook_alone(self):
+        mine = self.repo / ".git" / "hooks" / "commit-msg"; g.write(mine, "#!/bin/sh\nexit 0\n")
+        r = self.install(); self.assertEqual(r.returncode, 1); self.assertIn("another commit-msg hook", r.stderr)
+        self.assertEqual(mine.read_text(), "#!/bin/sh\nexit 0\n"); self.assertFalse((mine.parent / "pre-commit").exists(), "nothing half done")
+
+    def test_a_hooks_folder_for_all_repos_has_to_go_on(self):
+        every = self.dir / "every repo"; before = "[user]\n\tname = t\n\temail = t@example.com\n[core]\n\thooksPath = \"%s\"\n" % every
+        g.write(self.home / "gitconfig", before)
+        for h in ("pre-commit", "commit-msg"):
+            g.write(every / h, '#!/bin/sh\nexec "$(git rev-parse --git-common-dir)/hooks/%s" "$@"\n' % h); (every / h).chmod(0o755)
+        r = self.install(); self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(self.commit("--allow-empty", "-qm", self.NAME)[0])
+        g.write(every / "commit-msg", "#!/bin/sh\nexit 0\n"); (every / "commit-msg").chmod(0o755)
+        r = self.install(); self.assertEqual(r.returncode, 1); self.assertIn("commit-msg", r.stderr); self.assertNotIn("pre-commit", r.stderr)
+        self.assertEqual((self.home / "gitconfig").read_text(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
